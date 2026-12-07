@@ -1,10 +1,22 @@
+#include "stm32f7xx_hal.h"
+#include "board.h"
 #include "utils.h"
-#include "iq.h"
-#include "i2s.h"
 #include "si5351.h"
+#include "iq.h"
+
+/*
+ * F103 -> F722 port in progress: PORT_STAGE (CMakeLists.txt) says how far the drivers are ported;
+ * the main loop only runs what already exists. Goes away once everything is ported.
+ *   1: clocks + Si5351 (LO on CLK0/CLK1, MCU clock on CLK2)
+ */
+#ifndef PORT_STAGE
+#define PORT_STAGE 1
+#endif
+
+#if PORT_STAGE >= 9
+#include "i2s.h"
 #include "mic.h"
 #include "ssb_rx.h"
-#include "i2c.h"
 #include "ui.h"
 #include "ili9488.h"
 #include "spectrum.h"
@@ -15,28 +27,33 @@ static void audio_service(void) {
     ssb_rx_poll();
     iq_tx_poll();
 }
+#endif
 
-int main() {
-    si5351_init();
-    si5351_clk2_8mhz();
-    clock_init();
-    I2C1_Config(); // si5351_init() set I2C timing up on the 8 MHz boot clock; redo it for PCLK1 = 36 MHz
+int main(void) {
+    HAL_Init(); // SysTick 1 ms on the HSI 16 MHz boot clock, NVIC priority grouping 4 (no sub-priorities)
+    SCB_EnableICache();
+
+    si5351_init();      // I2C1 on HSI; all outputs off
+    si5351_clk2_8mhz(); // HSE for the MCU
+    clock_init();       // -> 216 MHz
+
+#if PORT_STAGE >= 9
     iq_set_frequency(LO_FREQ_DEFAULT);
 
-    ui_init(); // OLED + encoder, before the streams start: bringing the display up blocks ~20 ms
+    ui_init(); // encoder
 
     ili9488_init(); // 3.5" TFT on SPI2: spectrum + waterfall; blocks ~0.5 s, before the streams start
     spectrum_init();
 
     iq_init();
 
-    mic_init(); // ADC3 on PA3, paced by the TIM3 started in iq_init()
+    mic_init(); // ADC3 on PA3, paced by the 64 kHz timer started in iq_init()
     mic_start();
 
     i2s_init();
     i2s_start();
 
-    while (1){
+    while (1) {
         iq_dispatch();
         audio_service();
         mic_dispatch();
@@ -48,6 +65,11 @@ int main() {
         spectrum_poll();
         audio_service();
     }
+#else
+    si5351_set_frequency_blocking(LO_FREQ_DEFAULT, SI5351_DRIVE_STRENGTH_2MA); // LO-I / LO-Q at 10 MHz
 
-    return 0;
+    while (1) {
+        si5351_poll();
+    }
+#endif
 }

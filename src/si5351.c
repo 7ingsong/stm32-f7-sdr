@@ -6,7 +6,6 @@
 #include "i2c.h"
 
 #define SI5351_ADDRESS 0x60
-#define I2C_HANDLE I2C1
 
 // Private procedures.
 void si5351_writeBulk(uint8_t baseaddr, int32_t P1, int32_t P2, int32_t P3, uint8_t divBy4, si5351RDiv_t rdiv);
@@ -234,7 +233,8 @@ void si5351_Calc(int32_t Fclk, si5351PLLConfig_t* pll_conf, si5351OutputConfig_t
     }
 
     // Apply correction, _after_ determining rdiv.
-    Fclk = Fclk - (int32_t)((((double)Fclk)/100000000.0)*((double)si5351Correction));
+    // (integer: the F722 FPU is single precision only, a double here would be software-emulated)
+    Fclk = Fclk - (int32_t)(((int64_t)Fclk * si5351Correction) / 100000000);
 
     // Here we are looking for integer values of a,b,c,x,y,z such as:
     // N = a + b / c    # pll settings
@@ -248,16 +248,18 @@ void si5351_Calc(int32_t Fclk, si5351PLLConfig_t* pll_conf, si5351OutputConfig_t
     // For any Fclk in [500K, 160MHz] this algorithm finds a solution
     // such as abs(Ffound - Fclk) <= 6 Hz
 
-    const int32_t Fxtal = 25000000;
+    const int32_t Fxtal = SI5351_XTAL_FREQ;
     int32_t a, b, c, x, y, z, t;
 
     if(Fclk < 81000000) {
         // Valid for Fclk in 0.5..112.5 MHz range
         // However an error is > 6 Hz above 81 MHz
-        a = 36; // PLL runs @ 900 MHz
-        b = 0;
-        c = 1;
+        // PLL runs @ 900 MHz: N = 900 MHz / Fxtal (36 exactly for a 25 MHz crystal, fractional for 26 MHz)
         int32_t Fpll = 900000000;
+        a = Fpll / Fxtal;
+        t = (Fxtal >> 20) + 1;
+        b = (Fpll % Fxtal) / t;
+        c = Fxtal / t;
         x = Fpll/Fclk;
         t = (Fclk >> 20) + 1;
         y = (Fpll % Fclk) / t;
@@ -294,7 +296,7 @@ void si5351_Calc(int32_t Fclk, si5351PLLConfig_t* pll_conf, si5351OutputConfig_t
 // use the same PLL to make it work. Fclk can be from 1.4 MHz to 100 MHz. The actual frequency will
 // differ less than 4 Hz from given Fclk, assuming `correction` is right.
 void si5351_CalcIQ(int32_t Fclk, si5351PLLConfig_t* pll_conf, si5351OutputConfig_t* out_conf) {
-    const int32_t Fxtal = 25000000;
+    const int32_t Fxtal = SI5351_XTAL_FREQ;
     int32_t Fpll;
 
     if(Fclk < 1400000) Fclk = 1400000;
@@ -325,9 +327,11 @@ void si5351_CalcIQ(int32_t Fclk, si5351PLLConfig_t* pll_conf, si5351OutputConfig
     out_conf->denom = 1;
 
     Fpll = Fclk * out_conf->div;
+    // denom can't exceed 0xFFFFF: divide by 24 for 25 MHz, by 25 for 26 MHz (26e6 / 24 would overflow 20 bits)
+    const int32_t t = (Fxtal >> 20) + 1;
     pll_conf->mult = Fpll / Fxtal;
-    pll_conf->num = (Fpll % Fxtal) / 24;
-    pll_conf->denom = Fxtal / 24; // denom can't exceed 0xFFFFF
+    pll_conf->num = (Fpll % Fxtal) / t;
+    pll_conf->denom = Fxtal / t;
 }
 
 // Setup CLK0 for given frequency and drive strength. Use PLLA.
@@ -436,8 +440,7 @@ void si5351_writeBulk(uint8_t baseaddr, int32_t P1, int32_t P2, int32_t P3, uint
 }
 
 void si5351_init() {
-    I2C1_GPIO_Config();
-    I2C1_Config();
+    I2C1_Init();
 
     const int32_t correction = 0;
     si5351_Init(correction);

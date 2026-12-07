@@ -1,6 +1,5 @@
 #include "command.h"
 
-#include <stm32f10x.h>
 #include <string.h>
 
 #include "transport.h"

@@ -5,7 +5,7 @@
 #include "command.h"
 #include "fifo.h"
 #include "transport.h"
-#include "stm32f10x.h"
+#include "stm32f7xx.h"
 #include "si5351.h"
 #include "ssb_rx.h"
 #include "mic.h"

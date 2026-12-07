@@ -11,10 +11,10 @@ debug:
 	cmake --build ${OUTPUT_DIR}
 
 upload:
-	openocd -f interface/stlink-v2.cfg -f target/stm32f1x.cfg -c "program build/stm32_cmake.elf verify reset exit"
+	openocd -f interface/stlink-v2.cfg -f target/stm32f7x.cfg -c "program build/stm32-f7-sdr.elf verify reset exit"
 
 reset:
-	openocd -f interface/stlink-v2.cfg -f target/stm32f1x.cfg -c "init; reset run; exit"
+	openocd -f interface/stlink-v2.cfg -f target/stm32f7x.cfg -c "init; reset run; exit"
 
 clean:
 	rm -rf build

@@ -3,6 +3,12 @@
 #define _SI5351_H_
 #include <stdint.h>
 
+// Reference on XA: 26 MHz TCXO (X3, DSA321SDN) on the F722 board; the F103 board had a 25 MHz crystal.
+// CLK2 (the MCU's HSE) is derived from it too, so a wrong value here also shifts SYSCLK and breaks USB.
+#ifndef SI5351_XTAL_FREQ
+#define SI5351_XTAL_FREQ 26000000
+#endif
+
 typedef enum {
     SI5351_PLL_A = 0,
     SI5351_PLL_B,

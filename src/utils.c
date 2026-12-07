@@ -1,65 +1,76 @@
 #include "utils.h"
-#include <stm32f10x_rcc.h>
-#include <stm32f10x_gpio.h>
-#include <stm32f10x_flash.h>
-#include "config.h"
-volatile uint32_t ms_ticks = 0;  // Counter for milliseconds
+#include "board.h"
+#include "stm32f7xx_hal.h"
 
-void SysTick_Handler(void) {
-    ms_ticks++;  // Increment counter every millisecond
+// Clock setup failed (HSE never came up: no 8 MHz from the Si5351 CLK2?). Stop here, visible to a debugger.
+static void clock_fail(void) {
+    __disable_irq();
+    while (1) {
+    }
 }
 
+/*
+ * HSI 16 MHz -> PLL from the Si5351 CLK2 on OSC_IN (see board.h). Call after si5351_clk2_8mhz().
+ * The HAL tick keeps counting milliseconds across the switch (HAL_RCC_ClockConfig() re-arms SysTick).
+ */
+void clock_init(void) {
+    RCC_OscInitTypeDef osc = {0};
+    RCC_ClkInitTypeDef clk = {0};
+    RCC_PeriphCLKInitTypeDef periph = {0};
 
-void systick_init(){
-    SysTick_Config(SystemCoreClock / 1000);
+    __HAL_RCC_PWR_CLK_ENABLE();
+    __HAL_PWR_VOLTAGESCALING_CONFIG(PWR_REGULATOR_VOLTAGE_SCALE1);
+
+    osc.OscillatorType = RCC_OSCILLATORTYPE_HSE;
+    osc.HSEState = RCC_HSE_BYPASS; // square wave from the Si5351, not a crystal
+    osc.PLL.PLLState = RCC_PLL_ON;
+    osc.PLL.PLLSource = RCC_PLLSOURCE_HSE;
+    osc.PLL.PLLM = 4;              // 2 MHz VCO input (shared with PLLI2S)
+    osc.PLL.PLLN = 216;            // 432 MHz VCO
+    osc.PLL.PLLP = RCC_PLLP_DIV2;  // 216 MHz
+    osc.PLL.PLLQ = 9;              // 48 MHz for USB
+    if (HAL_RCC_OscConfig(&osc) != HAL_OK) {
+        clock_fail();
+    }
+
+    // Above 180 MHz the regulator needs over-drive (RM0431 "Voltage regulator", DS11853 operating conditions)
+    if (HAL_PWREx_EnableOverDrive() != HAL_OK) {
+        clock_fail();
+    }
+
+    clk.ClockType = RCC_CLOCKTYPE_HCLK | RCC_CLOCKTYPE_SYSCLK | RCC_CLOCKTYPE_PCLK1 | RCC_CLOCKTYPE_PCLK2;
+    clk.SYSCLKSource = RCC_SYSCLKSOURCE_PLLCLK;
+    clk.AHBCLKDivider = RCC_SYSCLK_DIV1;  // 216 MHz
+    clk.APB1CLKDivider = RCC_HCLK_DIV4;   // 54 MHz
+    clk.APB2CLKDivider = RCC_HCLK_DIV2;   // 108 MHz
+    if (HAL_RCC_ClockConfig(&clk, FLASH_LATENCY_7) != HAL_OK) {
+        clock_fail();
+    }
+
+    // Timers at HCLK: 216 MHz / 3375 = exactly 64 kHz for the ADC / DAC sample clock
+    __HAL_RCC_TIMCLKPRESCALER(RCC_TIMPRES_ACTIVATED);
+
+    // I2S from PLLI2S (72 MHz, see board.h), USB 48 MHz from the main PLL Q output
+    periph.PeriphClockSelection = RCC_PERIPHCLK_I2S | RCC_PERIPHCLK_CLK48;
+    periph.I2sClockSelection = RCC_I2SCLKSOURCE_PLLI2S;
+    periph.PLLI2S.PLLI2SN = 216;
+    periph.PLLI2S.PLLI2SR = 6;
+    periph.PLLI2S.PLLI2SQ = 2; // unused (SAI), must be a valid value
+    periph.Clk48ClockSelection = RCC_CLK48SOURCE_PLL;
+    if (HAL_RCCEx_PeriphCLKConfig(&periph) != HAL_OK) {
+        clock_fail();
+    }
+
+#if BOARD_MCO_DEBUG
+    HAL_RCC_MCOConfig(RCC_MCO1, RCC_MCO1SOURCE_HSE, RCC_MCODIV_1);     // PA8: 8.000 MHz
+    HAL_RCC_MCOConfig(RCC_MCO2, RCC_MCO2SOURCE_SYSCLK, RCC_MCODIV_5);  // PC9: 43.2 MHz
+#endif
 }
-
-void clock_init(){
-    // 72 Mhz
-    RCC_DeInit();
-    RCC_HSEConfig(RCC_HSE_Bypass); // use RCC_HSE_ON with external crystal
-    while (RCC_WaitForHSEStartUp() == ERROR);
-
-    RCC_HCLKConfig(RCC_SYSCLK_Div1); /// HCLK = SYSCLK
-    RCC_PCLK2Config(RCC_HCLK_Div1); /// PCLK2 = HCLK
-    RCC_PCLK1Config(RCC_HCLK_Div2); /// PCLK1 = HCLK/2
-    RCC_PLLConfig(RCC_PLLSource_HSE_Div1, RCC_PLLMul_9); /// PLLCLK = 8MHz * 9 = 72 MHz
-
-    // 72 MHz needs 2 flash wait states. Don't rely on SystemInit() for this: it only sets them when the HSE
-    // is already running, which after power-on it isn't (the Si5351 CLK2 is programmed later, in main).
-    // With 0 wait states the core fetched garbage right after the switch and locked up in a HardFault.
-    FLASH_PrefetchBufferCmd(FLASH_PrefetchBuffer_Enable);
-    FLASH_SetLatency(FLASH_Latency_2);
-
-    RCC_PLLCmd(ENABLE); // Enable PLL
-    while(RCC_GetFlagStatus(RCC_FLAG_PLLRDY) == RESET); /// Wait till PLL is ready
-    RCC_SYSCLKConfig(RCC_SYSCLKSource_PLLCLK);
-    while(RCC_GetSYSCLKSource() != 0x08); /// Wait till PLL is used as system clock source  
-
-    systick_init();
-}
-
 
 void delay_ms(uint32_t ms) {
-    uint32_t target = ms_ticks + ms;
-    while (ms_ticks < target);
+    HAL_Delay(ms);
 }
 
-uint32_t get_ticks_ms(){
-    return ms_ticks;
+uint32_t get_ticks_ms(void) {
+    return HAL_GetTick();
 }
-
-void led_init() {
-    RCC_APB2PeriphClockCmd(RCC_APB2Periph_GPIOB, ENABLE);
-
-    GPIO_InitTypeDef GPIO_InitStructure;
-    GPIO_InitStructure.GPIO_Speed = GPIO_Speed_2MHz;
-    GPIO_InitStructure.GPIO_Pin = MCU_LED;
-    GPIO_InitStructure.GPIO_Mode = GPIO_Mode_Out_PP;
-    GPIO_Init(GPIOB, &GPIO_InitStructure);
-
-    GPIO_WriteBit(GPIOB, MCU_LED, 0);
-}
-
-void led_control(int on) { GPIO_WriteBit(GPIOB, MCU_LED, on); }
-

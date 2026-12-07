@@ -1,5 +1,5 @@
-#ifndef __FLASH__
-#define __FLASH__
+#ifndef __FIFO__
+#define __FIFO__
 
 #include <stdint.h>
 

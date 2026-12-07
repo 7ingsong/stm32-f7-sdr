@@ -1,6 +1,5 @@
 #include "fifo.h"
 
-#include <stm32f10x.h>
 #include <string.h>
 
 void fifo_init(fifo_t* fifo, uint8_t* buffer, int size) {

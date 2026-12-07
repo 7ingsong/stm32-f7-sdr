@@ -5,7 +5,7 @@
 set (PROJECT_NAME             "stm32-f7-sdr")
 set (LINKER_SCRIPT            "${CMAKE_CURRENT_SOURCE_DIR}/libs/ldscripts/STM32F722xE_FLASH.ld")
 set (MCPU                     "-mcpu=cortex-m7")
-set (MFPU                     "-mfpu=fpv5-d16")
+set (MFPU                     "-mfpu=fpv5-sp-d16")   # the F722 FPU is single precision (FPv5-SP)
 set (MFLOAT_ABI               "-mfloat-abi=hard")
 set (RUNTIME_LIBRARY          "--specs=nano.specs")
 set (RUNTIME_LIBRARY_SYSCALLS "--specs=nosys.specs")
@@ -13,6 +13,17 @@ set (RUNTIME_LIBRARY_SYSCALLS "--specs=nosys.specs")
 file(GLOB PROJECT_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/src/*.c"
 )
+
+# F103 -> F722 port in progress: sources not ported yet stay out of the build, and PORT_STAGE (main.c)
+# runs only what is. Both go away once every driver is ported.
+set (PORT_STAGE 1)
+set (PORT_PENDING
+    adc.c dac.c mic.c i2s.c ec11.c ili9488.c spectrum.c ui.c iq.c command.c transport.c ssb_rx.c ssb_tx.c
+)
+foreach (f ${PORT_PENDING})
+    list(FILTER PROJECT_SOURCES EXCLUDE REGEX "/src/${f}$")
+endforeach()
+add_compile_definitions(PORT_STAGE=${PORT_STAGE})
 
 set (PROJECT_INCLUDES
     "${CMAKE_CURRENT_SOURCE_DIR}/inc"
