@@ -4,10 +4,10 @@
 
 #define DAC_N_SAMPLES 1024
 
-void dac_init();
-void dac_dispatch();
-void dac_start();
-void dac_stop();
+void dac_init(void);
+void dac_dispatch(void);
+void dac_start(void);
+void dac_stop(void);
 void on_dac(uint32_t *buf, int n);
 
 #endif

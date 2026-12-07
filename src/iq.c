@@ -154,7 +154,7 @@ void on_dac(uint32_t *buf, int n) {
 }
 
 
-void iq_init() {
+void iq_init(void) {
 
     fifo_init(&fifo_dac, (uint8_t*)fifo_buffer_dac, sizeof(fifo_buffer_dac));
     fifo_init(&fifo_adc, (uint8_t*)fifo_buffer_adc, sizeof(fifo_buffer_adc));
@@ -167,6 +167,8 @@ void iq_init() {
 
     dac_restart_fifo(DAC_PRIME_BLOCKS);
     dac_start();
+
+    sample_clock_start(); // ADC and DAC start on the same TIM2 update
 }
 
 static void handle_ping(const frame_t* frame) {
@@ -305,7 +307,7 @@ void command_handler(const frame_t* frame) {
     }
 }
 
-void iq_dispatch() {
+void iq_dispatch(void) {
     dac_dispatch();
     adc_dispatch();
 

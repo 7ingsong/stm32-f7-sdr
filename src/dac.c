@@ -1,127 +1,93 @@
 #include "dac.h"
-#include "stm32f10x_rcc.h"
-#include "stm32f10x_gpio.h"
-#include "stm32f10x_tim.h"
-#include "stm32f10x_dac.h"
-#include "stm32f10x_dma.h"
-#include "stm32f10x.h"
-#include "misc.h"
-#include "utils.h"
+#include "adc.h"
+#include "stm32f7xx_hal.h"
+
+/*
+ * TX I/Q: DAC_OUT1 = PA4 = TX-I, DAC_OUT2 = PA5 = TX-Q, both triggered by TIM2 TRGO (64 kHz, see adc.c).
+ * Each 32-bit word of the buffer goes to DHR12RD (I in the low half-word, Q in the high one), so both
+ * channels update on the same trigger. One DMA stream feeds it, on the channel 2 request: DMA1 Stream6 Ch7.
+ * The HAL has no dual-channel DMA start on the F7, so the stream and DAC_CR are driven directly.
+ */
 
 #define IQ_PENDING_HALF0 0x01
 #define IQ_PENDING_HALF1 0x02
 
-static DMA_InitTypeDef DMA_InitStructure;
-static TIM_TimeBaseInitTypeDef TIM_TimeBaseStructure;
-static DAC_InitTypeDef DAC_InitStructure;
+#define DAC_DMA_IRQ_PRIORITY 0 // most urgent: a late half means a gap in the transmitted signal
 
-// [[maybe_unused]] static uint32_t idx = 0;  
-// [[maybe_unused]] static const uint16_t sine_12bit[DAC_N_SAMPLES] = {
-//                       2047, 2447, 2831, 3185, 3498, 3750, 3939, 4056, 4095, 4056,
-//                       3939, 3750, 3495, 3185, 2831, 2447, 2047, 1647, 1263, 909, 
-//                       599, 344, 155, 38, 0, 38, 155, 344, 599, 909, 1263, 1647};
-
-
-[[maybe_unused]] static uint32_t samples[DAC_N_SAMPLES];
+static uint32_t samples[DAC_N_SAMPLES];
 
 static volatile uint8_t pending_mask = 0;
+
+static DAC_HandleTypeDef hdac;
+static DMA_HandleTypeDef hdma_dac;
 
 __attribute__((weak)) void on_dac(uint32_t *buf, int n) {
 }
 
-
-void DMA2_Channel4_5_IRQHandler(void) {
-    if (DMA_GetITStatus(DMA2_IT_HT4)!= RESET) {
+void DMA1_Stream6_IRQHandler(void) {
+    if (__HAL_DMA_GET_FLAG(&hdma_dac, DMA_FLAG_HTIF2_6)) {
+        __HAL_DMA_CLEAR_FLAG(&hdma_dac, DMA_FLAG_HTIF2_6);
         pending_mask |= IQ_PENDING_HALF0;
-        DMA_ClearITPendingBit(DMA2_IT_HT4);        
     }
-
-    if (DMA_GetITStatus(DMA2_IT_TC4)!= RESET) {
+    if (__HAL_DMA_GET_FLAG(&hdma_dac, DMA_FLAG_TCIF2_6)) {
+        __HAL_DMA_CLEAR_FLAG(&hdma_dac, DMA_FLAG_TCIF2_6);
         pending_mask |= IQ_PENDING_HALF1;
-        DMA_ClearITPendingBit(DMA2_IT_TC4);
     }
 }
 
-void dac_init() {
-    // for (idx = 0; idx < DAC_N_SAMPLES; idx++) {
-    //     samples[idx] = (sine_12bit[idx] << 16) + (sine_12bit[idx]);
-    // }
+void dac_init(void) {
+    __HAL_RCC_GPIOA_CLK_ENABLE();
+    __HAL_RCC_DAC_CLK_ENABLE();
+    __HAL_RCC_DMA1_CLK_ENABLE();
 
-    RCC_AHBPeriphClockCmd(RCC_AHBPeriph_DMA2, ENABLE);
-    RCC_APB2PeriphClockCmd(RCC_APB2Periph_GPIOA, ENABLE);
-    RCC_APB1PeriphClockCmd(RCC_APB1Periph_DAC, ENABLE);
-    RCC_APB1PeriphClockCmd(RCC_APB1Periph_TIM2, ENABLE);
+    GPIO_InitTypeDef gpio = {0};
+    gpio.Pin = GPIO_PIN_4 | GPIO_PIN_5;
+    gpio.Mode = GPIO_MODE_ANALOG;
+    gpio.Pull = GPIO_NOPULL;
+    HAL_GPIO_Init(GPIOA, &gpio);
 
-    GPIO_InitTypeDef GPIO_InitStructure;
+    sample_clock_init();
 
-    GPIO_InitStructure.GPIO_Pin =  GPIO_Pin_4 | GPIO_Pin_5;
-    GPIO_InitStructure.GPIO_Mode = GPIO_Mode_AIN;
-    GPIO_Init(GPIOA, &GPIO_InitStructure);
+    hdac.Instance = DAC;
+    HAL_DAC_Init(&hdac);
+    DAC_ChannelConfTypeDef ch = {0};
+    ch.DAC_Trigger = DAC_TRIGGER_T2_TRGO;
+    ch.DAC_OutputBuffer = DAC_OUTPUTBUFFER_DISABLE; // as on the F103: the TX op-amps load the pins lightly
+    HAL_DAC_ConfigChannel(&hdac, &ch, DAC_CHANNEL_1);
+    HAL_DAC_ConfigChannel(&hdac, &ch, DAC_CHANNEL_2);
 
-       
-    NVIC_InitTypeDef NVIC_InitStructure;
-    NVIC_InitStructure.NVIC_IRQChannel = DMA2_Channel4_5_IRQn;
-    NVIC_InitStructure.NVIC_IRQChannelPreemptionPriority = 0;
-    NVIC_InitStructure.NVIC_IRQChannelSubPriority = 0;
-    NVIC_InitStructure.NVIC_IRQChannelCmd = ENABLE;
-    NVIC_Init(&NVIC_InitStructure);    
+    hdma_dac.Instance = DMA1_Stream6;
+    hdma_dac.Init.Channel = DMA_CHANNEL_7; // DAC2
+    hdma_dac.Init.Direction = DMA_MEMORY_TO_PERIPH;
+    hdma_dac.Init.PeriphInc = DMA_PINC_DISABLE;
+    hdma_dac.Init.MemInc = DMA_MINC_ENABLE;
+    hdma_dac.Init.PeriphDataAlignment = DMA_PDATAALIGN_WORD;
+    hdma_dac.Init.MemDataAlignment = DMA_MDATAALIGN_WORD;
+    hdma_dac.Init.Mode = DMA_CIRCULAR;
+    hdma_dac.Init.Priority = DMA_PRIORITY_HIGH;
+    hdma_dac.Init.FIFOMode = DMA_FIFOMODE_DISABLE;
+    HAL_DMA_Init(&hdma_dac);
+    hdma_dac.Instance->PAR = (uint32_t)&DAC->DHR12RD;
+    hdma_dac.Instance->M0AR = (uint32_t)samples;
+    hdma_dac.Instance->NDTR = DAC_N_SAMPLES;
+    hdma_dac.Instance->CR |= DMA_SxCR_HTIE | DMA_SxCR_TCIE;
 
-    
-    TIM_TimeBaseStructInit(&TIM_TimeBaseStructure); 
-    TIM_TimeBaseStructure.TIM_Period = 1125-1; // 72e6/1125 = 64000 HZ
-    TIM_TimeBaseStructure.TIM_Prescaler = 1-1;//9-1;
-    TIM_TimeBaseStructure.TIM_ClockDivision = TIM_CKD_DIV1;    
-    TIM_TimeBaseStructure.TIM_CounterMode = TIM_CounterMode_Up;  
-    TIM_TimeBaseInit(TIM2, &TIM_TimeBaseStructure);
-
-    TIM_SelectOutputTrigger(TIM2, TIM_TRGOSource_Update);
-
-    
-    DAC_InitStructure.DAC_Trigger = DAC_Trigger_T2_TRGO;
-    DAC_InitStructure.DAC_WaveGeneration = DAC_WaveGeneration_None;
-    DAC_InitStructure.DAC_OutputBuffer = DAC_OutputBuffer_Disable;
-    DAC_Init(DAC_Channel_1, &DAC_InitStructure);
-    DAC_Init(DAC_Channel_2, &DAC_InitStructure);
-
-    DMA_DeInit(DMA2_Channel4);
-    DMA_InitStructure.DMA_PeripheralBaseAddr = (uint32_t)&(DAC->DHR12RD);
-    DMA_InitStructure.DMA_MemoryBaseAddr = (uint32_t)samples;
-    DMA_InitStructure.DMA_DIR = DMA_DIR_PeripheralDST;
-    DMA_InitStructure.DMA_BufferSize = DAC_N_SAMPLES;
-    DMA_InitStructure.DMA_PeripheralInc = DMA_PeripheralInc_Disable;
-    DMA_InitStructure.DMA_MemoryInc = DMA_MemoryInc_Enable;
-    DMA_InitStructure.DMA_PeripheralDataSize = DMA_PeripheralDataSize_Word;
-    DMA_InitStructure.DMA_MemoryDataSize = DMA_MemoryDataSize_Word;
-    DMA_InitStructure.DMA_Mode = DMA_Mode_Circular;
-    DMA_InitStructure.DMA_Priority = DMA_Priority_High;
-    DMA_InitStructure.DMA_M2M = DMA_M2M_Disable;
-    DMA_Init(DMA2_Channel4, &DMA_InitStructure);
-
-    DMA_ITConfig(DMA2_Channel4, DMA_IT_HT | DMA_IT_TC, ENABLE);
+    HAL_NVIC_SetPriority(DMA1_Stream6_IRQn, DAC_DMA_IRQ_PRIORITY, 0);
+    HAL_NVIC_EnableIRQ(DMA1_Stream6_IRQn);
 }
 
-void dac_start() {
-    DMA_Cmd(DMA2_Channel4, ENABLE);
-
-    DAC_Cmd(DAC_Channel_1, ENABLE);
-    DAC_Cmd(DAC_Channel_2, ENABLE);
-
-    DAC_DMACmd(DAC_Channel_2, ENABLE);
-    TIM_Cmd(TIM2, ENABLE);
+// Runs once the sample clock runs (adc_start())
+void dac_start(void) {
+    __HAL_DMA_ENABLE(&hdma_dac);
+    DAC->CR |= DAC_CR_EN1 | DAC_CR_EN2 | DAC_CR_DMAEN2;
 }
 
-void dac_stop() {
-    TIM_Cmd(TIM2, DISABLE);
-    DAC_DMACmd(DAC_Channel_2, DISABLE);
-
-    DAC_Cmd(DAC_Channel_1, DISABLE);
-    DAC_Cmd(DAC_Channel_2, DISABLE);
-
-    DMA_Cmd(DMA2_Channel4, DISABLE);
+void dac_stop(void) {
+    DAC->CR &= ~(DAC_CR_DMAEN2 | DAC_CR_EN1 | DAC_CR_EN2);
+    __HAL_DMA_DISABLE(&hdma_dac);
 }
 
-void dac_dispatch() {
-
+void dac_dispatch(void) {
     uint8_t mask;
 
     __disable_irq();
@@ -129,12 +95,11 @@ void dac_dispatch() {
     pending_mask = 0;
     __enable_irq();
 
-
     if (mask & IQ_PENDING_HALF0) {
-        on_dac(&samples[0], DAC_N_SAMPLES/2);
+        on_dac(&samples[0], DAC_N_SAMPLES / 2);
     }
 
     if (mask & IQ_PENDING_HALF1) {
-        on_dac(&samples[DAC_N_SAMPLES/2], DAC_N_SAMPLES/2);
+        on_dac(&samples[DAC_N_SAMPLES / 2], DAC_N_SAMPLES / 2);
     }
 }

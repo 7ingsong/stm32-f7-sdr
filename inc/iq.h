@@ -7,8 +7,8 @@
 #define LO_FREQ_MIN     1400000   // si5351_CalcIQ() range for 90° I/Q outputs
 #define LO_FREQ_MAX     100000000
 
-void iq_init();
-void iq_dispatch();
+void iq_init(void);
+void iq_dispatch(void);
 void iq_set_frequency(uint32_t frequency);
 uint32_t iq_get_frequency(void);
 // On-board radio mode (CMD_PTT): RX = SSB receiver on I2S, DAC silent; TX = mic SSB on the DAC, I2S silent;

@@ -16,9 +16,9 @@ file(GLOB PROJECT_SOURCES
 
 # F103 -> F722 port in progress: sources not ported yet stay out of the build, and PORT_STAGE (main.c)
 # runs only what is. Both go away once every driver is ported.
-set (PORT_STAGE 3)
+set (PORT_STAGE 4)
 set (PORT_PENDING
-    adc.c dac.c mic.c i2s.c iq.c ssb_rx.c ssb_tx.c
+    mic.c i2s.c
 )
 foreach (f ${PORT_PENDING})
     list(FILTER PROJECT_SOURCES EXCLUDE REGEX "/src/${f}$")
