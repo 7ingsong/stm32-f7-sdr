@@ -14,17 +14,6 @@ file(GLOB PROJECT_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/src/*.c"
 )
 
-# F103 -> F722 port in progress: sources not ported yet stay out of the build, and PORT_STAGE (main.c)
-# runs only what is. Both go away once every driver is ported.
-set (PORT_STAGE 4)
-set (PORT_PENDING
-    mic.c i2s.c
-)
-foreach (f ${PORT_PENDING})
-    list(FILTER PROJECT_SOURCES EXCLUDE REGEX "/src/${f}$")
-endforeach()
-add_compile_definitions(PORT_STAGE=${PORT_STAGE})
-
 set (PROJECT_INCLUDES
     "${CMAKE_CURRENT_SOURCE_DIR}/inc"
 )

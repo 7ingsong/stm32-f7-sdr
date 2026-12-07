@@ -1,90 +1,90 @@
 #include "mic.h"
-#include "stm32f10x_rcc.h"
-#include "stm32f10x_gpio.h"
-#include "stm32f10x_adc.h"
-#include "stm32f10x_dma.h"
-#include "stm32f10x_tim.h"
-#include "stm32f10x.h"
+#include "adc.h"
+#include "stm32f7xx_hal.h"
+
+/*
+ * Microphone preamp on PA3 = ADC3_IN3, converted on every TIM2 TRGO (the 64 kHz sample clock, adc.c) together
+ * with the I/Q pair. DMA2 Stream1 Ch2 fills a circular buffer; no interrupt: mic_dispatch() polls the half /
+ * full flags (the F103 version did the same, its IRQ being shared with the DAC).
+ */
 
 static uint16_t samples[MIC_N_SAMPLES];
 
+static ADC_HandleTypeDef hadc3;
+static DMA_HandleTypeDef hdma_mic;
+
 __attribute__((weak)) void on_mic(uint16_t *buf, int n) {}
 
-void mic_init() {
-    RCC_AHBPeriphClockCmd(RCC_AHBPeriph_DMA2, ENABLE);
-    RCC_APB2PeriphClockCmd(RCC_APB2Periph_GPIOA | RCC_APB2Periph_ADC3, ENABLE);
+void mic_init(void) {
+    __HAL_RCC_GPIOA_CLK_ENABLE();
+    __HAL_RCC_ADC3_CLK_ENABLE();
+    __HAL_RCC_DMA2_CLK_ENABLE();
 
-    GPIO_InitTypeDef GPIO_InitStructure;
-    GPIO_InitStructure.GPIO_Pin = GPIO_Pin_3;
-    GPIO_InitStructure.GPIO_Mode = GPIO_Mode_AIN;
-    GPIO_Init(GPIOA, &GPIO_InitStructure);
+    GPIO_InitTypeDef gpio = {0};
+    gpio.Pin = GPIO_PIN_3;
+    gpio.Mode = GPIO_MODE_ANALOG;
+    gpio.Pull = GPIO_NOPULL;
+    HAL_GPIO_Init(GPIOA, &gpio);
 
-    // TIM3 CC1 fires once per 64 kHz period. Its output pin would be PA6, which stays an analog
-    // input (I channel), so enabling the channel only produces the internal trigger.
-    TIM_OCInitTypeDef TIM_OCInitStructure;
-    TIM_OCStructInit(&TIM_OCInitStructure);
-    TIM_OCInitStructure.TIM_OCMode = TIM_OCMode_PWM1;
-    TIM_OCInitStructure.TIM_OutputState = TIM_OutputState_Enable;
-    TIM_OCInitStructure.TIM_Pulse = 1125 / 2;
-    TIM_OC1Init(TIM3, &TIM_OCInitStructure);
+    sample_clock_init();
 
-    // DMA2 Channel5 = ADC3. Its IRQ is shared with the DAC (DMA2_Channel4_5), so the
-    // half/full flags are polled in mic_dispatch() instead.
-    DMA_InitTypeDef DMA_InitStructure;
-    DMA_DeInit(DMA2_Channel5);
-    DMA_InitStructure.DMA_PeripheralBaseAddr = (uint32_t)&ADC3->DR;
-    DMA_InitStructure.DMA_MemoryBaseAddr = (uint32_t)samples;
-    DMA_InitStructure.DMA_DIR = DMA_DIR_PeripheralSRC;
-    DMA_InitStructure.DMA_BufferSize = MIC_N_SAMPLES;
-    DMA_InitStructure.DMA_PeripheralInc = DMA_PeripheralInc_Disable;
-    DMA_InitStructure.DMA_MemoryInc = DMA_MemoryInc_Enable;
-    DMA_InitStructure.DMA_PeripheralDataSize = DMA_PeripheralDataSize_HalfWord;
-    DMA_InitStructure.DMA_MemoryDataSize = DMA_MemoryDataSize_HalfWord;
-    DMA_InitStructure.DMA_Mode = DMA_Mode_Circular;
-    DMA_InitStructure.DMA_Priority = DMA_Priority_Medium;
-    DMA_InitStructure.DMA_M2M = DMA_M2M_Disable;
-    DMA_Init(DMA2_Channel5, &DMA_InitStructure);
+    hadc3.Instance = ADC3;
+    hadc3.Init.ClockPrescaler = ADC_CLOCK_SYNC_PCLK_DIV4; // common to all ADCs: same as adc.c
+    hadc3.Init.Resolution = ADC_RESOLUTION_12B;
+    hadc3.Init.ScanConvMode = DISABLE;
+    hadc3.Init.ContinuousConvMode = DISABLE;
+    hadc3.Init.DiscontinuousConvMode = DISABLE;
+    hadc3.Init.ExternalTrigConvEdge = ADC_EXTERNALTRIGCONVEDGE_RISING;
+    hadc3.Init.ExternalTrigConv = ADC_EXTERNALTRIGCONV_T2_TRGO;
+    hadc3.Init.DataAlign = ADC_DATAALIGN_RIGHT;
+    hadc3.Init.NbrOfConversion = 1;
+    hadc3.Init.DMAContinuousRequests = ENABLE; // DDS: keep requesting DMA in circular mode
+    hadc3.Init.EOCSelection = ADC_EOC_SINGLE_CONV;
+    HAL_ADC_Init(&hadc3);
 
-    // ADC clock is already PCLK2/6 = 12 MHz (adc.c)
-    ADC_InitTypeDef ADC_InitStructure;
-    ADC_InitStructure.ADC_Mode = ADC_Mode_Independent;
-    ADC_InitStructure.ADC_ScanConvMode = DISABLE;
-    ADC_InitStructure.ADC_ContinuousConvMode = DISABLE;
-    ADC_InitStructure.ADC_ExternalTrigConv = ADC_ExternalTrigConv_T3_CC1;
-    ADC_InitStructure.ADC_DataAlign = ADC_DataAlign_Right;
-    ADC_InitStructure.ADC_NbrOfChannel = 1;
-    ADC_Init(ADC3, &ADC_InitStructure);
-    ADC_RegularChannelConfig(ADC3, ADC_Channel_3, 1, ADC_SampleTime_71Cycles5); // 7 us, fits the 15.6 us period
+    ADC_ChannelConfTypeDef ch = {0};
+    ch.Channel = ADC_CHANNEL_3;
+    ch.Rank = 1;
+    ch.SamplingTime = ADC_SAMPLETIME_144CYCLES; // 5.8 us of the 15.6 us period
+    HAL_ADC_ConfigChannel(&hadc3, &ch);
+
+    hdma_mic.Instance = DMA2_Stream1;
+    hdma_mic.Init.Channel = DMA_CHANNEL_2; // ADC3
+    hdma_mic.Init.Direction = DMA_PERIPH_TO_MEMORY;
+    hdma_mic.Init.PeriphInc = DMA_PINC_DISABLE;
+    hdma_mic.Init.MemInc = DMA_MINC_ENABLE;
+    hdma_mic.Init.PeriphDataAlignment = DMA_PDATAALIGN_HALFWORD;
+    hdma_mic.Init.MemDataAlignment = DMA_MDATAALIGN_HALFWORD;
+    hdma_mic.Init.Mode = DMA_CIRCULAR;
+    hdma_mic.Init.Priority = DMA_PRIORITY_MEDIUM;
+    hdma_mic.Init.FIFOMode = DMA_FIFOMODE_DISABLE;
+    HAL_DMA_Init(&hdma_mic);
+    hdma_mic.Instance->PAR = (uint32_t)&ADC3->DR;
+    hdma_mic.Instance->M0AR = (uint32_t)samples;
+    hdma_mic.Instance->NDTR = MIC_N_SAMPLES;
 }
 
-void mic_start() {
-    DMA_ClearFlag(DMA2_FLAG_HT5 | DMA2_FLAG_TC5);
-    DMA_Cmd(DMA2_Channel5, ENABLE);
-    ADC_DMACmd(ADC3, ENABLE);
-
-    ADC_Cmd(ADC3, ENABLE);
-    ADC_ResetCalibration(ADC3);
-    while (ADC_GetResetCalibrationStatus(ADC3));
-    ADC_StartCalibration(ADC3);
-    while (ADC_GetCalibrationStatus(ADC3));
-
-    ADC_ExternalTrigConvCmd(ADC3, ENABLE);
+// Joins the running sample clock: the first conversion comes with the next TIM2 update
+void mic_start(void) {
+    __HAL_DMA_CLEAR_FLAG(&hdma_mic, DMA_FLAG_HTIF1_5 | DMA_FLAG_TCIF1_5);
+    __HAL_DMA_ENABLE(&hdma_mic);
+    ADC3->CR2 |= ADC_CR2_DMA;
+    __HAL_ADC_ENABLE(&hadc3);
 }
 
-void mic_stop() {
-    ADC_ExternalTrigConvCmd(ADC3, DISABLE);
-    ADC_Cmd(ADC3, DISABLE);
-    ADC_DMACmd(ADC3, DISABLE);
-    DMA_Cmd(DMA2_Channel5, DISABLE);
+void mic_stop(void) {
+    __HAL_ADC_DISABLE(&hadc3);
+    ADC3->CR2 &= ~ADC_CR2_DMA;
+    __HAL_DMA_DISABLE(&hdma_mic);
 }
 
-void mic_dispatch() {
-    if (DMA_GetFlagStatus(DMA2_FLAG_HT5) != RESET) {
-        DMA_ClearFlag(DMA2_FLAG_HT5);
+void mic_dispatch(void) {
+    if (__HAL_DMA_GET_FLAG(&hdma_mic, DMA_FLAG_HTIF1_5)) {
+        __HAL_DMA_CLEAR_FLAG(&hdma_mic, DMA_FLAG_HTIF1_5);
         on_mic(&samples[0], MIC_N_SAMPLES / 2);
     }
-    if (DMA_GetFlagStatus(DMA2_FLAG_TC5) != RESET) {
-        DMA_ClearFlag(DMA2_FLAG_TC5);
+    if (__HAL_DMA_GET_FLAG(&hdma_mic, DMA_FLAG_TCIF1_5)) {
+        __HAL_DMA_CLEAR_FLAG(&hdma_mic, DMA_FLAG_TCIF1_5);
         on_mic(&samples[MIC_N_SAMPLES / 2], MIC_N_SAMPLES / 2);
     }
 }

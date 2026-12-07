@@ -1,29 +1,37 @@
 #include "i2s.h"
-#include "stm32f10x_rcc.h"
-#include "stm32f10x_gpio.h"
-#include "stm32f10x_spi.h"
-#include "stm32f10x_dma.h"
-#include "stm32f10x.h"
-#include "misc.h"
+#include "board.h"
+#include "stm32f7xx_hal.h"
+
+/*
+ * I2S3 master on PA15 (WS), PC10 (CK, via R51) and PB5 (SD), all AF6; NS4168 class-D amplifier.
+ * I2S clock = PLLI2S R = 72 MHz (board.h), I2SDIV 11 + ODD = 23: Fs = 72e6 / (64 * 23) = 48913 Hz, as on the F103.
+ * DMA1 Stream7 Ch0 (SPI3_TX) / Stream0 Ch0 (SPI3_RX) streams the circular buffer; the half / full interrupts
+ * only flag which half is due, i2s_dispatch() refills it from the main loop.
+ */
 
 #define I2S_PENDING_HALF0 0x01
 #define I2S_PENDING_HALF1 0x02
 
+#define I2S_DMA_IRQ_PRIORITY 3
+
 #if I2S_RX
-#define I2S_DMA_CHANNEL DMA2_Channel1 // SPI3_RX
-#define I2S_DMA_IRQn    DMA2_Channel1_IRQn
-#define I2S_DMA_IT_HT   DMA2_IT_HT1
-#define I2S_DMA_IT_TC   DMA2_IT_TC1
-#define I2S_DMA_REQ     SPI_I2S_DMAReq_Rx
+#define I2S_DMA_STREAM DMA1_Stream0
+#define I2S_DMA_IRQn   DMA1_Stream0_IRQn
+#define I2S_DMA_FLAG_HT DMA_FLAG_HTIF0_4
+#define I2S_DMA_FLAG_TC DMA_FLAG_TCIF0_4
 #else
-#define I2S_DMA_CHANNEL DMA2_Channel2 // SPI3_TX
-#define I2S_DMA_IRQn    DMA2_Channel2_IRQn
-#define I2S_DMA_IT_HT   DMA2_IT_HT2
-#define I2S_DMA_IT_TC   DMA2_IT_TC2
-#define I2S_DMA_REQ     SPI_I2S_DMAReq_Tx
+#define I2S_DMA_STREAM DMA1_Stream7
+#define I2S_DMA_IRQn   DMA1_Stream7_IRQn
+#define I2S_DMA_FLAG_HT DMA_FLAG_HTIF3_7
+#define I2S_DMA_FLAG_TC DMA_FLAG_TCIF3_7
 #endif
 
+#define I2S_DIV 11 // 2 * 11 + 1 = 23
+#define I2S_ODD 1
+
 static uint16_t samples[I2S_N_SAMPLES];
+
+static DMA_HandleTypeDef hdma_i2s;
 
 static volatile uint8_t pending_mask = 0;
 
@@ -33,114 +41,99 @@ volatile uint32_t i2s_overruns = 0;
 __attribute__((weak)) void on_i2s(uint16_t *buf, int n) {}
 
 #if I2S_RX
-void DMA2_Channel1_IRQHandler(void) {
+void DMA1_Stream0_IRQHandler(void) {
 #else
-void DMA2_Channel2_IRQHandler(void) {
+void DMA1_Stream7_IRQHandler(void) {
 #endif
-    if (DMA_GetITStatus(I2S_DMA_IT_HT) != RESET) {
+    if (__HAL_DMA_GET_FLAG(&hdma_i2s, I2S_DMA_FLAG_HT)) {
+        __HAL_DMA_CLEAR_FLAG(&hdma_i2s, I2S_DMA_FLAG_HT);
         if (pending_mask & I2S_PENDING_HALF0) i2s_overruns++;
         pending_mask |= I2S_PENDING_HALF0;
-        DMA_ClearITPendingBit(I2S_DMA_IT_HT);
     }
-
-    if (DMA_GetITStatus(I2S_DMA_IT_TC) != RESET) {
+    if (__HAL_DMA_GET_FLAG(&hdma_i2s, I2S_DMA_FLAG_TC)) {
+        __HAL_DMA_CLEAR_FLAG(&hdma_i2s, I2S_DMA_FLAG_TC);
         if (pending_mask & I2S_PENDING_HALF1) i2s_overruns++;
         pending_mask |= I2S_PENDING_HALF1;
-        DMA_ClearITPendingBit(I2S_DMA_IT_TC);
     }
 }
 
-void i2s_init() {
-    RCC_AHBPeriphClockCmd(RCC_AHBPeriph_DMA2, ENABLE);
-    RCC_APB2PeriphClockCmd(RCC_APB2Periph_GPIOA | RCC_APB2Periph_GPIOB | RCC_APB2Periph_AFIO, ENABLE);
-    RCC_APB1PeriphClockCmd(RCC_APB1Periph_SPI3, ENABLE);
+void i2s_init(void) {
+    __HAL_RCC_GPIOA_CLK_ENABLE();
+    __HAL_RCC_GPIOB_CLK_ENABLE();
+    __HAL_RCC_GPIOC_CLK_ENABLE();
+    __HAL_RCC_SPI3_CLK_ENABLE();
+    __HAL_RCC_DMA1_CLK_ENABLE();
 
-    // PA15 (JTDI), PB3 (JTDO), PB4 (NJTRST) are JTAG after reset; keep SWD on PA13/PA14
-    GPIO_PinRemapConfig(GPIO_Remap_SWJ_JTAGDisable, ENABLE);
+    GPIO_InitTypeDef gpio = {0};
+    gpio.Mode = GPIO_MODE_AF_PP;
+    gpio.Pull = GPIO_NOPULL;
+    gpio.Speed = GPIO_SPEED_FREQ_LOW; // 3 MHz BCLK at most
+    gpio.Alternate = GPIO_AF6_SPI3;
+    gpio.Pin = GPIO_PIN_15; // WS
+    HAL_GPIO_Init(GPIOA, &gpio);
+    gpio.Pin = GPIO_PIN_10; // CK
+    HAL_GPIO_Init(GPIOC, &gpio);
+    gpio.Pin = GPIO_PIN_5;  // SD
+    HAL_GPIO_Init(GPIOB, &gpio);
 
-    GPIO_InitTypeDef GPIO_InitStructure;
-    GPIO_InitStructure.GPIO_Speed = GPIO_Speed_50MHz;
-
-    // WS
-    GPIO_InitStructure.GPIO_Pin = GPIO_Pin_15;
-    GPIO_InitStructure.GPIO_Mode = GPIO_Mode_AF_PP;
-    GPIO_Init(GPIOA, &GPIO_InitStructure);
-
-    // CK
-    GPIO_InitStructure.GPIO_Pin = GPIO_Pin_3;
-    GPIO_InitStructure.GPIO_Mode = GPIO_Mode_AF_PP;
-    GPIO_Init(GPIOB, &GPIO_InitStructure);
-
-    // SD
-    GPIO_InitStructure.GPIO_Pin = GPIO_Pin_5;
+    // Philips, 24-bit data in 32-bit channels, clock idle low, no MCLK output
+    SPI3->I2SCFGR = 0;
+    SPI3->I2SPR = I2S_DIV | (I2S_ODD << SPI_I2SPR_ODD_Pos);
+    SPI3->I2SCFGR = SPI_I2SCFGR_I2SMOD |
 #if I2S_RX
-    GPIO_InitStructure.GPIO_Mode = GPIO_Mode_IN_FLOATING;
+                    (3U << SPI_I2SCFGR_I2SCFG_Pos) | // master receive
 #else
-    GPIO_InitStructure.GPIO_Mode = GPIO_Mode_AF_PP;
+                    (2U << SPI_I2SCFGR_I2SCFG_Pos) | // master transmit
 #endif
-    GPIO_Init(GPIOB, &GPIO_InitStructure);
+                    (1U << SPI_I2SCFGR_DATLEN_Pos) | // 24 bit
+                    SPI_I2SCFGR_CHLEN;               // 32-bit channel
 
-    NVIC_InitTypeDef NVIC_InitStructure;
-    NVIC_InitStructure.NVIC_IRQChannel = I2S_DMA_IRQn;
-    NVIC_InitStructure.NVIC_IRQChannelPreemptionPriority = 3;
-    NVIC_InitStructure.NVIC_IRQChannelSubPriority = 0;
-    NVIC_InitStructure.NVIC_IRQChannelCmd = ENABLE;
-    NVIC_Init(&NVIC_InitStructure);
-
-    I2S_InitTypeDef I2S_InitStructure;
-    SPI_I2S_DeInit(SPI3);
+    hdma_i2s.Instance = I2S_DMA_STREAM;
+    hdma_i2s.Init.Channel = DMA_CHANNEL_0;
 #if I2S_RX
-    I2S_InitStructure.I2S_Mode = I2S_Mode_MasterRx;
+    hdma_i2s.Init.Direction = DMA_PERIPH_TO_MEMORY;
 #else
-    I2S_InitStructure.I2S_Mode = I2S_Mode_MasterTx;
+    hdma_i2s.Init.Direction = DMA_MEMORY_TO_PERIPH;
 #endif
-    I2S_InitStructure.I2S_Standard = I2S_Standard_Phillips;
-    I2S_InitStructure.I2S_DataFormat = I2S_DataFormat_24b;
-    I2S_InitStructure.I2S_MCLKOutput = I2S_MCLKOutput_Disable;
-    I2S_InitStructure.I2S_AudioFreq = I2S_AudioFreq_48k; // 72e6/(64*23) = 48913 Hz
-    I2S_InitStructure.I2S_CPOL = I2S_CPOL_Low;
-    I2S_Init(SPI3, &I2S_InitStructure);
+    hdma_i2s.Init.PeriphInc = DMA_PINC_DISABLE;
+    hdma_i2s.Init.MemInc = DMA_MINC_ENABLE;
+    hdma_i2s.Init.PeriphDataAlignment = DMA_PDATAALIGN_HALFWORD;
+    hdma_i2s.Init.MemDataAlignment = DMA_MDATAALIGN_HALFWORD;
+    hdma_i2s.Init.Mode = DMA_CIRCULAR;
+    hdma_i2s.Init.Priority = DMA_PRIORITY_HIGH;
+    hdma_i2s.Init.FIFOMode = DMA_FIFOMODE_DISABLE;
+    HAL_DMA_Init(&hdma_i2s);
+    hdma_i2s.Instance->PAR = (uint32_t)&SPI3->DR;
+    hdma_i2s.Instance->M0AR = (uint32_t)samples;
+    hdma_i2s.Instance->NDTR = I2S_N_SAMPLES;
+    hdma_i2s.Instance->CR |= DMA_SxCR_HTIE | DMA_SxCR_TCIE;
 
-    DMA_InitTypeDef DMA_InitStructure;
-    DMA_DeInit(I2S_DMA_CHANNEL);
-    DMA_InitStructure.DMA_PeripheralBaseAddr = (uint32_t)&(SPI3->DR);
-    DMA_InitStructure.DMA_MemoryBaseAddr = (uint32_t)samples;
-#if I2S_RX
-    DMA_InitStructure.DMA_DIR = DMA_DIR_PeripheralSRC;
-#else
-    DMA_InitStructure.DMA_DIR = DMA_DIR_PeripheralDST;
-#endif
-    DMA_InitStructure.DMA_BufferSize = I2S_N_SAMPLES;
-    DMA_InitStructure.DMA_PeripheralInc = DMA_PeripheralInc_Disable;
-    DMA_InitStructure.DMA_MemoryInc = DMA_MemoryInc_Enable;
-    DMA_InitStructure.DMA_PeripheralDataSize = DMA_PeripheralDataSize_HalfWord;
-    DMA_InitStructure.DMA_MemoryDataSize = DMA_MemoryDataSize_HalfWord;
-    DMA_InitStructure.DMA_Mode = DMA_Mode_Circular;
-    DMA_InitStructure.DMA_Priority = DMA_Priority_High;
-    DMA_InitStructure.DMA_M2M = DMA_M2M_Disable;
-    DMA_Init(I2S_DMA_CHANNEL, &DMA_InitStructure);
-
-    DMA_ITConfig(I2S_DMA_CHANNEL, DMA_IT_HT | DMA_IT_TC, ENABLE);
+    HAL_NVIC_SetPriority(I2S_DMA_IRQn, I2S_DMA_IRQ_PRIORITY, 0);
+    HAL_NVIC_EnableIRQ(I2S_DMA_IRQn);
 }
 
-void i2s_start() {
+void i2s_start(void) {
 #if !I2S_RX
     // TX starts from the beginning of the buffer, fill it before enabling DMA
     on_i2s(samples, I2S_N_SAMPLES);
     pending_mask = 0;
 #endif
-    DMA_Cmd(I2S_DMA_CHANNEL, ENABLE);
-    SPI_I2S_DMACmd(SPI3, I2S_DMA_REQ, ENABLE);
-    I2S_Cmd(SPI3, ENABLE);
+    __HAL_DMA_ENABLE(&hdma_i2s);
+#if I2S_RX
+    SPI3->CR2 |= SPI_CR2_RXDMAEN;
+#else
+    SPI3->CR2 |= SPI_CR2_TXDMAEN;
+#endif
+    SPI3->I2SCFGR |= SPI_I2SCFGR_I2SE;
 }
 
-void i2s_stop() {
-    I2S_Cmd(SPI3, DISABLE);
-    SPI_I2S_DMACmd(SPI3, I2S_DMA_REQ, DISABLE);
-    DMA_Cmd(I2S_DMA_CHANNEL, DISABLE);
+void i2s_stop(void) {
+    SPI3->I2SCFGR &= ~SPI_I2SCFGR_I2SE;
+    SPI3->CR2 &= ~(SPI_CR2_TXDMAEN | SPI_CR2_RXDMAEN);
+    __HAL_DMA_DISABLE(&hdma_i2s);
 }
 
-void i2s_dispatch() {
+void i2s_dispatch(void) {
     uint8_t mask;
 
     __disable_irq();
@@ -149,13 +142,14 @@ void i2s_dispatch() {
     __enable_irq();
 
     // DMA position: if it is already back inside the half we are about to refill, we were too late
+    uint32_t pos = I2S_N_SAMPLES - hdma_i2s.Instance->NDTR;
     if (mask & I2S_PENDING_HALF0) {
-        if (I2S_N_SAMPLES - DMA_GetCurrDataCounter(I2S_DMA_CHANNEL) < I2S_N_SAMPLES/2) i2s_overruns++;
-        on_i2s(&samples[0], I2S_N_SAMPLES/2);
+        if (pos < I2S_N_SAMPLES / 2) i2s_overruns++;
+        on_i2s(&samples[0], I2S_N_SAMPLES / 2);
     }
 
     if (mask & I2S_PENDING_HALF1) {
-        if (I2S_N_SAMPLES - DMA_GetCurrDataCounter(I2S_DMA_CHANNEL) >= I2S_N_SAMPLES/2) i2s_overruns++;
-        on_i2s(&samples[I2S_N_SAMPLES/2], I2S_N_SAMPLES/2);
+        if (pos >= I2S_N_SAMPLES / 2) i2s_overruns++;
+        on_i2s(&samples[I2S_N_SAMPLES / 2], I2S_N_SAMPLES / 2);
     }
 }
