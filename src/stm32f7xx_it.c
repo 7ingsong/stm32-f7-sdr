@@ -52,3 +52,9 @@ void assert_failed(uint8_t *file, uint32_t line) {
     }
 }
 #endif
+
+extern PCD_HandleTypeDef hpcd_USB_OTG_FS; // usbd_conf.c
+
+void OTG_FS_IRQHandler(void) {
+    HAL_PCD_IRQHandler(&hpcd_USB_OTG_FS);
+}

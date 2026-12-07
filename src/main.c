@@ -7,10 +7,44 @@
 /*
  * F103 -> F722 port in progress: PORT_STAGE (CMakeLists.txt) says how far the drivers are ported;
  * the main loop only runs what already exists. Goes away once everything is ported.
- *   1: clocks + Si5351 (LO on CLK0/CLK1, MCU clock on CLK2)
+ *   1: clocks + Si5351 (LO-I / LO-Q)
+ *   2: + USB CDC transport and the frame protocol (PING, SET_FREQ only: the full handler is in iq.c)
  */
 #ifndef PORT_STAGE
 #define PORT_STAGE 1
+#endif
+
+#if PORT_STAGE >= 2 && PORT_STAGE < 9
+#include "command.h"
+#include "transport.h"
+
+// Bring-up subset of iq.c's command_handler()
+static void bringup_command_handler(const frame_t *frame) {
+    static uint32_t lo = LO_FREQ_DEFAULT;
+    switch (frame->command.cmd) {
+        case CMD_PING: {
+            static const uint8_t pong[] = {'P', 'O', 'N', 'G'};
+            command_send(RESP_ACK, frame->command.seq, pong, sizeof(pong));
+            break;
+        }
+        case CMD_SET_FREQ:
+            if (frame->command.len == 4) {
+                uint32_t f = (uint32_t)frame->payload[0] | ((uint32_t)frame->payload[1] << 8) |
+                             ((uint32_t)frame->payload[2] << 16) | ((uint32_t)frame->payload[3] << 24);
+                if (f < LO_FREQ_MIN || f > LO_FREQ_MAX) {
+                    command_send_error(frame->command.seq, ERR_BAD_PAYLOAD, CMD_SET_FREQ);
+                    break;
+                }
+                lo = f;
+                si5351_set_frequency((int32_t)lo, SI5351_DRIVE_STRENGTH_2MA);
+            }
+            command_send(RESP_ACK, frame->command.seq, (const uint8_t *)&lo, sizeof(lo));
+            break;
+        default:
+            command_send_error(frame->command.seq, ERR_BAD_COMMAND, frame->command.cmd);
+            break;
+    }
+}
 #endif
 
 #if PORT_STAGE >= 9
@@ -73,8 +107,15 @@ int main(void) {
 #else
     si5351_set_frequency_blocking(LO_FREQ_DEFAULT, SI5351_DRIVE_STRENGTH_2MA); // LO-I / LO-Q at 10 MHz
 
+#if PORT_STAGE >= 2
+    transport_init();
+#endif
+
     while (1) {
         si5351_poll();
+#if PORT_STAGE >= 2
+        command_dispatch(bringup_command_handler);
+#endif
     }
 #endif
 }
