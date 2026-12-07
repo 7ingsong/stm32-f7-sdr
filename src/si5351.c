@@ -4,6 +4,10 @@
 
 #include <si5351.h>
 #include "i2c.h"
+#include "board.h"
+
+// CLK2 only runs when it clocks the MCU (board.h); otherwise it stays off
+#define CLK2_EN (BOARD_HSE_SI5351 ? (1 << 2) : 0)
 
 #define SI5351_ADDRESS 0x60
 
@@ -412,7 +416,7 @@ int si5351_poll(void) {
     }
     if (si5351_debug_lo_off != lo_off_applied && queue_pos >= queue_len) {
         lo_off_applied = si5351_debug_lo_off;
-        si5351_EnableOutputs(lo_off_applied ? (1 << 2) : ((1 << 0) | (1 << 1) | (1 << 2)));
+        si5351_EnableOutputs(lo_off_applied ? CLK2_EN : ((1 << 0) | (1 << 1) | CLK2_EN));
     }
     if (queue_pos >= queue_len) {
         return 1;
@@ -501,7 +505,7 @@ void si5351_set_frequency(int32_t frequency, si5351DriveStrength_t strength) {
     si5351_SetupOutput(1, SI5351_PLL_A, strength, &out_conf, (uint8_t)off1);
     si5351_SetupPLL(SI5351_PLL_A, &pll_conf);
 
-    int enable = (1<<0)|(1<<1)|(1<<2);
+    int enable = (1<<0)|(1<<1)|CLK2_EN;
     si5351_EnableOutputs(enable);
     recording = 0;
 }

@@ -5,9 +5,11 @@
  * STM32F722RET6 SDR board (schematic "STM32F722-SDR" V1.0, 2026-10-22): pins and clocks in one place.
  *
  * Clock tree
- *   Si5351A (26 MHz TCXO X3) CLK2 = 8 MHz -> R54 -> PH0/OSC_IN, HSE in bypass mode (X2 crystal not fitted).
- *   The MCU boots on HSI 16 MHz, programs the Si5351 over I2C1 (clocked from HSI, so independent of SYSCLK),
- *   then switches to the PLL:
+ *   HSE = 8 MHz, from one of two sources (BOARD_HSE_SI5351):
+ *     0: crystal X2 on PH0/PH1 (fitted on the board, although the schematic marks it DNP), HSE oscillator on;
+ *     1: Si5351 CLK2 -> R54 -> PH0, HSE bypass (X2 removed, R54 fitted). The MCU then boots on HSI 16 MHz and
+ *        programs the Si5351 over I2C1 (clocked from HSI, so independent of SYSCLK) before switching to the PLL.
+ *   The Si5351 itself (LO-I / LO-Q) always runs from its own 26 MHz TCXO X3.
  *     PLL:    8 MHz / M 4 = 2 MHz -> x N 216 = 432 MHz -> / P 2 = 216 MHz SYSCLK, / Q 9 = 48 MHz USB
  *     PLLI2S: 2 MHz x 216 = 432 MHz -> / R 6 = 72 MHz I2S clock (same as the F103's SYSCLK: 48913 Hz frames)
  *     HCLK 216 MHz, APB1 54 MHz, APB2 108 MHz; TIMPRE set: every timer runs at 216 MHz
@@ -24,11 +26,16 @@
  *   PB3 can carry I2S3 CK instead of PC10 (R26, not fitted): leave it alone.
  */
 
+// HSE source, see above. Must match the board: crystal and Si5351 must not both drive OSC_IN.
+#ifndef BOARD_HSE_SI5351
+#define BOARD_HSE_SI5351 0
+#endif
+
 #define SYSCLK_HZ    216000000U
 #define TIMCLK_HZ    216000000U // all timers (TIMPRE)
 #define I2SCLK_HZ    72000000U  // PLLI2S R output
 
-// 1 = clock check outputs on the GPIO-H2 header: PA8 = MCO1 = HSE (8 MHz from the Si5351),
+// 1 = clock check outputs on the GPIO-H2 header: PA8 = MCO1 = HSE (8 MHz),
 // PC9 = MCO2 = SYSCLK / 5 (43.2 MHz). Bring-up only: fast edges next to the radio.
 #ifndef BOARD_MCO_DEBUG
 #define BOARD_MCO_DEBUG 0

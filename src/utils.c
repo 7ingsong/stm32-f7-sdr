@@ -2,7 +2,7 @@
 #include "board.h"
 #include "stm32f7xx_hal.h"
 
-// Clock setup failed (HSE never came up: no 8 MHz from the Si5351 CLK2?). Stop here, visible to a debugger.
+// Clock setup failed (HSE never came up: crystal X2 not oscillating / no 8 MHz from the Si5351 CLK2?). Stop here, visible to a debugger.
 static void clock_fail(void) {
     __disable_irq();
     while (1) {
@@ -10,7 +10,8 @@ static void clock_fail(void) {
 }
 
 /*
- * HSI 16 MHz -> PLL from the Si5351 CLK2 on OSC_IN (see board.h). Call after si5351_clk2_8mhz().
+ * HSI 16 MHz -> 216 MHz PLL from the 8 MHz HSE (crystal X2, or the Si5351 CLK2: BOARD_HSE_SI5351 in board.h;
+ * in that case call it after si5351_clk2_8mhz()).
  * The HAL tick keeps counting milliseconds across the switch (HAL_RCC_ClockConfig() re-arms SysTick).
  */
 void clock_init(void) {
@@ -22,7 +23,11 @@ void clock_init(void) {
     __HAL_PWR_VOLTAGESCALING_CONFIG(PWR_REGULATOR_VOLTAGE_SCALE1);
 
     osc.OscillatorType = RCC_OSCILLATORTYPE_HSE;
-    osc.HSEState = RCC_HSE_BYPASS; // square wave from the Si5351, not a crystal
+#if BOARD_HSE_SI5351
+    osc.HSEState = RCC_HSE_BYPASS; // square wave from the Si5351 on OSC_IN
+#else
+    osc.HSEState = RCC_HSE_ON;     // 8 MHz crystal X2
+#endif
     osc.PLL.PLLState = RCC_PLL_ON;
     osc.PLL.PLLSource = RCC_PLLSOURCE_HSE;
     osc.PLL.PLLM = 4;              // 2 MHz VCO input (shared with PLLI2S)

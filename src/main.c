@@ -33,9 +33,14 @@ int main(void) {
     HAL_Init(); // SysTick 1 ms on the HSI 16 MHz boot clock, NVIC priority grouping 4 (no sub-priorities)
     SCB_EnableICache();
 
+#if BOARD_HSE_SI5351
     si5351_init();      // I2C1 on HSI; all outputs off
     si5351_clk2_8mhz(); // HSE for the MCU
     clock_init();       // -> 216 MHz
+#else
+    clock_init();       // -> 216 MHz from the 8 MHz crystal
+    si5351_init();      // I2C1 on HSI; all outputs off
+#endif
 
 #if PORT_STAGE >= 9
     iq_set_frequency(LO_FREQ_DEFAULT);
