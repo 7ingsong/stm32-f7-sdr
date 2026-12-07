@@ -9,18 +9,36 @@
  * the main loop only runs what already exists. Goes away once everything is ported.
  *   1: clocks + Si5351 (LO-I / LO-Q)
  *   2: + USB CDC transport and the frame protocol (PING, SET_FREQ only: the full handler is in iq.c)
+ *   3: + encoder and TFT (header with frequency / mode / step; no spectrum data yet)
  */
 #ifndef PORT_STAGE
 #define PORT_STAGE 1
+#endif
+
+#if PORT_STAGE >= 3 && PORT_STAGE < 9
+#include "ui.h"
+#include "ili9488.h"
+#include "spectrum.h"
 #endif
 
 #if PORT_STAGE >= 2 && PORT_STAGE < 9
 #include "command.h"
 #include "transport.h"
 
+// Bring-up stand-ins for iq.c: LO and radio mode only
+static uint32_t lo = LO_FREQ_DEFAULT;
+static uint8_t ptt = RADIO_RX;
+
+void iq_set_frequency(uint32_t frequency) {
+    lo = frequency;
+    si5351_set_frequency((int32_t)frequency, SI5351_DRIVE_STRENGTH_2MA);
+}
+uint32_t iq_get_frequency(void) { return lo; }
+uint8_t iq_get_ptt(void) { return ptt; }
+void iq_set_ptt(uint8_t mode) { ptt = mode > RADIO_DUPLEX ? RADIO_DUPLEX : mode; }
+
 // Bring-up subset of iq.c's command_handler()
 static void bringup_command_handler(const frame_t *frame) {
-    static uint32_t lo = LO_FREQ_DEFAULT;
     switch (frame->command.cmd) {
         case CMD_PING: {
             static const uint8_t pong[] = {'P', 'O', 'N', 'G'};
@@ -35,8 +53,7 @@ static void bringup_command_handler(const frame_t *frame) {
                     command_send_error(frame->command.seq, ERR_BAD_PAYLOAD, CMD_SET_FREQ);
                     break;
                 }
-                lo = f;
-                si5351_set_frequency((int32_t)lo, SI5351_DRIVE_STRENGTH_2MA);
+                iq_set_frequency(f);
             }
             command_send(RESP_ACK, frame->command.seq, (const uint8_t *)&lo, sizeof(lo));
             break;
@@ -107,6 +124,11 @@ int main(void) {
 #else
     si5351_set_frequency_blocking(LO_FREQ_DEFAULT, SI5351_DRIVE_STRENGTH_2MA); // LO-I / LO-Q at 10 MHz
 
+#if PORT_STAGE >= 3
+    ui_init();
+    ili9488_init();
+    spectrum_init();
+#endif
 #if PORT_STAGE >= 2
     transport_init();
 #endif
@@ -115,6 +137,10 @@ int main(void) {
         si5351_poll();
 #if PORT_STAGE >= 2
         command_dispatch(bringup_command_handler);
+#endif
+#if PORT_STAGE >= 3
+        ui_poll();
+        spectrum_poll();
 #endif
     }
 #endif

@@ -1,50 +1,42 @@
 #include "ec11.h"
-#include <stm32f10x_gpio.h>
-#include <stm32f10x_rcc.h>
-#include <stm32f10x_exti.h>
-#include <stm32f10x.h>
-#include <misc.h>
+#include "stm32f7xx_hal.h"
 
 /*
  * EC11 encoder (schematic: EC-A = PA1, EC-B = PA2, push switch EC-D = PA0; common pins to GND,
  * 100 nF on each line for debouncing). Internal pull-ups; one count per detent on the falling edge of A.
  */
 
+#define EC11_IRQ_PRIORITY 2 // above the 64 kHz sample DMA (3) and USB (6), below the DAC DMA (0)
+
 static volatile int steps = 0;
 
-void EC11_Init(){
-    RCC_APB2PeriphClockCmd(RCC_APB2Periph_GPIOA | RCC_APB2Periph_AFIO, ENABLE);
+void EC11_Init(void) {
+    __HAL_RCC_GPIOA_CLK_ENABLE();
 
-    GPIO_InitTypeDef GPIO_InitStructure;
-    GPIO_InitStructure.GPIO_Pin = GPIO_Pin_0 | GPIO_Pin_1 | GPIO_Pin_2;
-    GPIO_InitStructure.GPIO_Mode = GPIO_Mode_IPU;
-    GPIO_Init(GPIOA, &GPIO_InitStructure);
+    GPIO_InitTypeDef gpio = {0};
+    gpio.Pin = GPIO_PIN_0 | GPIO_PIN_2; // switch, B
+    gpio.Mode = GPIO_MODE_INPUT;
+    gpio.Pull = GPIO_PULLUP;
+    gpio.Speed = GPIO_SPEED_FREQ_LOW;
+    HAL_GPIO_Init(GPIOA, &gpio);
 
-    GPIO_EXTILineConfig(GPIO_PortSourceGPIOA, GPIO_PinSource1);
+    gpio.Pin = GPIO_PIN_1; // A: EXTI1 (HAL routes the line to port A in SYSCFG)
+    gpio.Mode = GPIO_MODE_IT_FALLING;
+    HAL_GPIO_Init(GPIOA, &gpio);
 
-    EXTI_InitTypeDef EXTI_InitStructure;
-    EXTI_InitStructure.EXTI_Line = EXTI_Line1;
-    EXTI_InitStructure.EXTI_Mode = EXTI_Mode_Interrupt;
-    EXTI_InitStructure.EXTI_Trigger = EXTI_Trigger_Falling;
-    EXTI_InitStructure.EXTI_LineCmd = ENABLE;
-    EXTI_Init(&EXTI_InitStructure);
-
-    NVIC_InitTypeDef NVIC_InitStructure;
-    NVIC_InitStructure.NVIC_IRQChannel = EXTI1_IRQn;
-    NVIC_InitStructure.NVIC_IRQChannelPreemptionPriority = 0x2;
-    NVIC_InitStructure.NVIC_IRQChannelSubPriority = 0x2;
-    NVIC_InitStructure.NVIC_IRQChannelCmd = ENABLE;
-    NVIC_Init(&NVIC_InitStructure);
+    __HAL_GPIO_EXTI_CLEAR_IT(GPIO_PIN_1);
+    HAL_NVIC_SetPriority(EXTI1_IRQn, EC11_IRQ_PRIORITY, 0);
+    HAL_NVIC_EnableIRQ(EXTI1_IRQn);
 }
 
 void EXTI1_IRQHandler(void) {
-    if (EXTI_GetITStatus(EXTI_Line1) == SET) {
-        if (GPIO_ReadInputDataBit(GPIOA, GPIO_Pin_2)) {
+    if (__HAL_GPIO_EXTI_GET_IT(GPIO_PIN_1)) {
+        __HAL_GPIO_EXTI_CLEAR_IT(GPIO_PIN_1);
+        if (GPIOA->IDR & GPIO_PIN_2) {
             steps--;
         } else {
             steps++;
         }
-        EXTI_ClearITPendingBit(EXTI_Line1);
     }
 }
 
@@ -57,5 +49,5 @@ int EC11_TakeSteps(void) {
 }
 
 int EC11_ButtonDown(void) {
-    return GPIO_ReadInputDataBit(GPIOA, GPIO_Pin_0) == Bit_RESET; // switch to GND, pulled up
+    return (GPIOA->IDR & GPIO_PIN_0) == 0; // switch to GND, pulled up
 }

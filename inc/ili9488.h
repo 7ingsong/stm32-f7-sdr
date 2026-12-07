@@ -9,7 +9,7 @@
  *
  * Over SPI the ILI9488 only takes 18-bit (3 bytes per pixel) or 3-bit (8 colours, 2 pixels per byte) colour;
  * GRAM is full colour either way, so the two can be mixed per area (ili9488_set_format()).
- * Pixel data goes out by DMA (DMA1 Channel5) so the main loop isn't blocked; poll ili9488_busy().
+ * Pixel data goes out by DMA (DMA1 Stream4) so the main loop isn't blocked; poll ili9488_busy().
  */
 
 // 0 = portrait 320x480 (hardware scroll runs top to bottom: waterfall), 1 = landscape 480x320

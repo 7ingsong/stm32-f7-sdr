@@ -1,38 +1,57 @@
 #include "ili9488.h"
-#include "stm32f10x_rcc.h"
-#include "stm32f10x_gpio.h"
-#include "stm32f10x_spi.h"
-#include "stm32f10x_dma.h"
-#include "stm32f10x.h"
+#include "stm32f7xx_hal.h"
 #include "utils.h"
 
-#define CS_PIN GPIO_Pin_12
-#define DC_PIN GPIO_Pin_14
+/*
+ * SPI2 TX only (one-line bidirectional mode, output enabled), 8-bit frames, mode 0, software CS.
+ * Pixel data by DMA1 Stream4 Channel0 (SPI2_TX), polled from the main loop: no interrupt.
+ */
 
-#define CS_LOW()   (GPIOB->BRR = CS_PIN)
+#define CS_PIN GPIO_PIN_12
+#define DC_PIN GPIO_PIN_14
+
+// The F7 GPIO has no BRR: the upper half of BSRR resets
+#define CS_LOW()   (GPIOB->BSRR = (uint32_t)CS_PIN << 16)
 #define CS_HIGH()  (GPIOB->BSRR = CS_PIN)
-#define DC_CMD()   (GPIOB->BRR = DC_PIN)
+#define DC_CMD()   (GPIOB->BSRR = (uint32_t)DC_PIN << 16)
 #define DC_DATA()  (GPIOB->BSRR = DC_PIN)
+
+// SPI2 runs from APB1 = 54 MHz. /8 = 6.75 MHz with the slowest GPIO edges (on the F103, 50 MHz edges put
+// ticks into the RX-Q amplifier). /4 = 13.5 MHz may need GPIO_SPEED_FREQ_MEDIUM: check the RX noise.
+#ifndef ILI9488_SPI_PRESCALER
+#define ILI9488_SPI_PRESCALER SPI_BAUDRATEPRESCALER_8
+#endif
+
+static SPI_HandleTypeDef hspi2;
+static DMA_HandleTypeDef hdma_tx;
 
 static ili9488_format_t format = ILI9488_RGB666;
 static int dma_active;
 
-// Wait until the last byte has really left the shift register (TXE alone is one byte early)
+// The SPI data register takes 8 bits per access only when written as a byte: a 32-bit write would put
+// two frames into the TX FIFO (data packing)
+#define SPI2_DR8 (*(volatile uint8_t *)&SPI2->DR)
+
+// Wait until the last byte has really left the shift register: TX FIFO empty, then not busy
 static void spi_drain(void) {
-    while (SPI_I2S_GetFlagStatus(SPI2, SPI_I2S_FLAG_TXE) == RESET);
-    while (SPI_I2S_GetFlagStatus(SPI2, SPI_I2S_FLAG_BSY) == SET);
+    while (SPI2->SR & SPI_SR_FTLVL) {
+    }
+    while (SPI2->SR & SPI_SR_BSY) {
+    }
 }
 
 int ili9488_busy(void) {
     if (!dma_active) {
         return 0;
     }
-    if (DMA_GetFlagStatus(DMA1_FLAG_TC5) == RESET) {
+    if (!__HAL_DMA_GET_FLAG(&hdma_tx, __HAL_DMA_GET_TC_FLAG_INDEX(&hdma_tx))) {
         return 1;
     }
     spi_drain();
-    DMA_Cmd(DMA1_Channel5, DISABLE);
-    DMA_ClearFlag(DMA1_FLAG_TC5);
+    __HAL_DMA_DISABLE(&hdma_tx);
+    __HAL_DMA_CLEAR_FLAG(&hdma_tx, __HAL_DMA_GET_TC_FLAG_INDEX(&hdma_tx) | __HAL_DMA_GET_HT_FLAG_INDEX(&hdma_tx) |
+                                       __HAL_DMA_GET_TE_FLAG_INDEX(&hdma_tx) | __HAL_DMA_GET_FE_FLAG_INDEX(&hdma_tx) |
+                                       __HAL_DMA_GET_DME_FLAG_INDEX(&hdma_tx));
     CS_HIGH();
     dma_active = 0;
     return 0;
@@ -44,8 +63,9 @@ static void wait_idle(void) {
 
 static void spi_send(const uint8_t *data, uint16_t len) {
     for (uint16_t i = 0; i < len; i++) {
-        while (SPI_I2S_GetFlagStatus(SPI2, SPI_I2S_FLAG_TXE) == RESET);
-        SPI2->DR = data[i];
+        while (!(SPI2->SR & SPI_SR_TXE)) {
+        }
+        SPI2_DR8 = data[i];
     }
     spi_drain();
 }
@@ -65,35 +85,58 @@ void ili9488_command(uint8_t cmd, const uint8_t *params, uint16_t n) {
 #define CMD(c, ...) do { static const uint8_t p_[] = {__VA_ARGS__}; ili9488_command(c, p_, sizeof(p_)); } while (0)
 
 static void spi_init(void) {
-    RCC_APB2PeriphClockCmd(RCC_APB2Periph_GPIOB, ENABLE);
-    RCC_APB1PeriphClockCmd(RCC_APB1Periph_SPI2, ENABLE);
-    RCC_AHBPeriphClockCmd(RCC_AHBPeriph_DMA1, ENABLE);
+    __HAL_RCC_GPIOB_CLK_ENABLE();
+    __HAL_RCC_SPI2_CLK_ENABLE();
+    __HAL_RCC_DMA1_CLK_ENABLE();
 
-    GPIO_InitTypeDef GPIO_InitStructure;
+    GPIO_InitTypeDef gpio = {0};
     // Slowest edges: with 50 MHz edges the SPI bursts of each spectrum frame reached the RX-Q amplifier
-    // (~10 Hz "galloping" ticks in the audio, +6 dB noise in Q); at 2 MHz they are gone.
-    GPIO_InitStructure.GPIO_Speed = GPIO_Speed_2MHz;
-    GPIO_InitStructure.GPIO_Pin = GPIO_Pin_13 | GPIO_Pin_15; // SCK, MOSI
-    GPIO_InitStructure.GPIO_Mode = GPIO_Mode_AF_PP;
-    GPIO_Init(GPIOB, &GPIO_InitStructure);
-    GPIO_InitStructure.GPIO_Pin = CS_PIN | DC_PIN;
-    GPIO_InitStructure.GPIO_Mode = GPIO_Mode_Out_PP;
-    GPIO_Init(GPIOB, &GPIO_InitStructure);
+    // (~10 Hz "galloping" ticks in the audio, +6 dB noise in Q) on the F103 board.
+    gpio.Speed = GPIO_SPEED_FREQ_LOW;
+    gpio.Pin = GPIO_PIN_13 | GPIO_PIN_15; // SCK, MOSI
+    gpio.Mode = GPIO_MODE_AF_PP;
+    gpio.Pull = GPIO_NOPULL;
+    gpio.Alternate = GPIO_AF5_SPI2;
+    HAL_GPIO_Init(GPIOB, &gpio);
     CS_HIGH();
+    gpio.Pin = CS_PIN | DC_PIN;
+    gpio.Mode = GPIO_MODE_OUTPUT_PP;
+    gpio.Alternate = 0;
+    HAL_GPIO_Init(GPIOB, &gpio);
 
-    SPI_InitTypeDef SPI_InitStructure;
-    SPI_InitStructure.SPI_Direction = SPI_Direction_1Line_Tx;
-    SPI_InitStructure.SPI_Mode = SPI_Mode_Master;
-    SPI_InitStructure.SPI_DataSize = SPI_DataSize_8b;
-    SPI_InitStructure.SPI_CPOL = SPI_CPOL_Low;
-    SPI_InitStructure.SPI_CPHA = SPI_CPHA_1Edge;
-    SPI_InitStructure.SPI_NSS = SPI_NSS_Soft;
-    SPI_InitStructure.SPI_BaudRatePrescaler = SPI_BaudRatePrescaler_4; // 36 MHz / 4 = 9 MHz: slow edges need time to settle
-    SPI_InitStructure.SPI_FirstBit = SPI_FirstBit_MSB;
-    SPI_InitStructure.SPI_CRCPolynomial = 7;
-    SPI_Init(SPI2, &SPI_InitStructure);
-    SPI_I2S_DMACmd(SPI2, SPI_I2S_DMAReq_Tx, ENABLE);
-    SPI_Cmd(SPI2, ENABLE);
+    hspi2.Instance = SPI2;
+    hspi2.Init.Mode = SPI_MODE_MASTER;
+    hspi2.Init.Direction = SPI_DIRECTION_1LINE;
+    hspi2.Init.DataSize = SPI_DATASIZE_8BIT;
+    hspi2.Init.CLKPolarity = SPI_POLARITY_LOW;
+    hspi2.Init.CLKPhase = SPI_PHASE_1EDGE;
+    hspi2.Init.NSS = SPI_NSS_SOFT;
+    hspi2.Init.BaudRatePrescaler = ILI9488_SPI_PRESCALER;
+    hspi2.Init.FirstBit = SPI_FIRSTBIT_MSB;
+    hspi2.Init.TIMode = SPI_TIMODE_DISABLE;
+    hspi2.Init.CRCCalculation = SPI_CRCCALCULATION_DISABLE;
+    hspi2.Init.CRCPolynomial = 7;
+    hspi2.Init.CRCLength = SPI_CRC_LENGTH_DATASIZE;
+    hspi2.Init.NSSPMode = SPI_NSS_PULSE_DISABLE;
+    HAL_SPI_Init(&hspi2);
+
+    hdma_tx.Instance = DMA1_Stream4;
+    hdma_tx.Init.Channel = DMA_CHANNEL_0; // SPI2_TX
+    hdma_tx.Init.Direction = DMA_MEMORY_TO_PERIPH;
+    hdma_tx.Init.PeriphInc = DMA_PINC_DISABLE;
+    hdma_tx.Init.MemInc = DMA_MINC_ENABLE;
+    hdma_tx.Init.PeriphDataAlignment = DMA_PDATAALIGN_BYTE;
+    hdma_tx.Init.MemDataAlignment = DMA_MDATAALIGN_BYTE;
+    hdma_tx.Init.Mode = DMA_NORMAL;
+    hdma_tx.Init.Priority = DMA_PRIORITY_LOW;
+    hdma_tx.Init.FIFOMode = DMA_FIFOMODE_DISABLE;
+    HAL_DMA_Init(&hdma_tx);
+    hdma_tx.Instance->PAR = (uint32_t)&SPI2->DR;
+
+    // Transmit-only on the single data line, then enable: from here the bytes are written to DR directly
+    SPI2->CR1 |= SPI_CR1_BIDIOE;
+    SPI2->CR2 |= SPI_CR2_TXDMAEN;
+    __HAL_SPI_ENABLE(&hspi2);
 }
 
 void ili9488_set_format(ili9488_format_t f) {
@@ -118,22 +161,11 @@ void ili9488_write_dma(const uint8_t *data, uint16_t len) {
     CS_LOW();
     DC_DATA();
 
-    DMA_InitTypeDef DMA_InitStructure;
-    DMA_DeInit(DMA1_Channel5); // SPI2_TX
-    DMA_InitStructure.DMA_PeripheralBaseAddr = (uint32_t)&SPI2->DR;
-    DMA_InitStructure.DMA_MemoryBaseAddr = (uint32_t)data;
-    DMA_InitStructure.DMA_DIR = DMA_DIR_PeripheralDST;
-    DMA_InitStructure.DMA_BufferSize = len;
-    DMA_InitStructure.DMA_PeripheralInc = DMA_PeripheralInc_Disable;
-    DMA_InitStructure.DMA_MemoryInc = DMA_MemoryInc_Enable;
-    DMA_InitStructure.DMA_PeripheralDataSize = DMA_PeripheralDataSize_Byte;
-    DMA_InitStructure.DMA_MemoryDataSize = DMA_MemoryDataSize_Byte;
-    DMA_InitStructure.DMA_Mode = DMA_Mode_Normal;
-    DMA_InitStructure.DMA_Priority = DMA_Priority_Low;
-    DMA_InitStructure.DMA_M2M = DMA_M2M_Disable;
-    DMA_Init(DMA1_Channel5, &DMA_InitStructure);
+    // Stream disabled and its flags cleared by ili9488_busy(): just point it at the data and go
+    hdma_tx.Instance->M0AR = (uint32_t)data;
+    hdma_tx.Instance->NDTR = len;
     dma_active = 1;
-    DMA_Cmd(DMA1_Channel5, ENABLE);
+    __HAL_DMA_ENABLE(&hdma_tx);
 }
 
 void ili9488_write(const uint8_t *data, uint16_t len) {
@@ -172,8 +204,8 @@ void ili9488_init(void) {
 }
 
 void ili9488_fill_rect(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint8_t r, uint8_t g, uint8_t b) {
-    static uint8_t chunk[16 * 3]; // small on purpose: RAM is tight, and this is only used at startup
-    for (int i = 0; i < 16; i++) {
+    static uint8_t chunk[64 * 3]; // only used at startup
+    for (int i = 0; i < 64; i++) {
         chunk[3 * i] = r;
         chunk[3 * i + 1] = g;
         chunk[3 * i + 2] = b;
@@ -181,7 +213,7 @@ void ili9488_fill_rect(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint8_t r
     ili9488_set_format(ILI9488_RGB666);
     ili9488_set_window(x, y, x + w - 1, y + h - 1);
     for (uint32_t left = (uint32_t)w * h; left > 0;) {
-        uint16_t n = left > 16 ? 16 : left;
+        uint16_t n = left > 64 ? 64 : left;
         ili9488_write(chunk, n * 3);
         left -= n;
     }
