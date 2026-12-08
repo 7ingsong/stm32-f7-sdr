@@ -46,6 +46,8 @@ add_compile_definitions(USE_USB_FS)
 add_compile_definitions($<$<CONFIG:Debug>:DEBUG>)
 
 set (CMAKE_EXECUTABLE_SUFFIX ".elf")
+# Release keeps -g: debug info only, the code is the same, so gdb works on the build that runs in real time
+set (CMAKE_C_FLAGS_RELEASE "-O3 -g -DNDEBUG")
 set (CMAKE_C_FLAGS "${MCPU} -std=gnu99 ${MFPU} ${MFLOAT_ABI} ${RUNTIME_LIBRARY} -mthumb -Wall -Werror")
 set (CMAKE_EXE_LINKER_FLAGS "-T${LINKER_SCRIPT} ${RUNTIME_LIBRARY_SYSCALLS} -Wl,-Map=${PROJECT_NAME}.map -Wl,--gc-sections -static -Wl,--start-group -lc -lm -Wl,--end-group")
 set (CMAKE_ASM_FLAGS "${CMAKE_C_FLAGS} -x assembler-with-cpp")
