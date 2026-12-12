@@ -278,18 +278,21 @@ class DeviceClient:
         payload = b"" if gain is None else bytes([int(gain)])
         return self.req_command(CMD_MIC_GAIN, cmd_resp=RESP_ACK, payload=payload)[0]
 
-    def set_spectrum(self, rise=None, fall=None, smooth=None):
-        """TFT spectrum smoothing. rise/fall: 0..7 (each frame a bin moves 1/2^n of the way; 0 = jump, higher =
-        calmer), smooth: average neighbouring bins (bool). Arguments left as None keep the current value.
-        Returns (rise, fall, smooth) in effect."""
+    SPAN_WIDE, SPAN_NARROW = 0, 1
+
+    def set_spectrum(self, rise=None, fall=None, smooth=None, span=None):
+        """TFT spectrum. rise/fall: smoothing 0..7 (each frame a bin moves 1/2^n of the way; 0 = jump, higher =
+        calmer), smooth: average neighbouring bins (bool), span: SPAN_WIDE (+-32 kHz) or SPAN_NARROW (+-3 kHz
+        around the LO). Arguments left as None keep the current value. Returns (rise, fall, smooth, span) in effect."""
         cur = self.req_command(CMD_SPECTRUM, cmd_resp=RESP_ACK)
-        if rise is None and fall is None and smooth is None:
-            return cur[0], cur[1], bool(cur[2])
+        if rise is None and fall is None and smooth is None and span is None:
+            return cur[0], cur[1], bool(cur[2]), cur[3]
         new = bytes([cur[0] if rise is None else int(rise),
                      cur[1] if fall is None else int(fall),
-                     cur[2] if smooth is None else (1 if smooth else 0)])
+                     cur[2] if smooth is None else (1 if smooth else 0),
+                     cur[3] if span is None else int(span)])
         resp = self.req_command(CMD_SPECTRUM, cmd_resp=RESP_ACK, payload=new)
-        return resp[0], resp[1], bool(resp[2])
+        return resp[0], resp[1], bool(resp[2]), resp[3]
 
     def cmd_iq_stream_tx_info(self, payload=bytes()):
         resp = self.req_command(CMD_IQ_STREAM_TX_INFO, cmd_resp=RESP_IQ_STREAM_TX_INFO, payload=payload)

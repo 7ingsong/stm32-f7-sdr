@@ -127,8 +127,11 @@ uint32_t iq_get_frequency(void) {
 
 void on_adc(uint32_t *buf, int n){
     spectrum_capture(buf, n);
-    if (RX_ACTIVE() && tx_from_mic) { // also idle while the host transmits (TX_START)
-        ssb_rx_process_adc(buf, n);
+    // Audio only in RX/DX from the mic (also silent while the host transmits, TX_START); the narrow TFT
+    // spectrum needs the demodulator's 8 kHz baseband in every mode, so then it decimates without audio
+    int audio = RX_ACTIVE() && tx_from_mic;
+    if (audio || spectrum_get_span() == SPECTRUM_SPAN_NARROW) {
+        ssb_rx_process_adc(buf, n, audio);
     }
 
     if (rx_streaming) {
@@ -228,18 +231,20 @@ static void handle_mic_gain(const frame_t* frame) {
     command_send(RESP_ACK, frame->command.seq, &g, sizeof(g));
 }
 
-// Empty payload: report; 3 bytes [rise_shift, fall_shift, smooth_bins]: set the TFT spectrum smoothing.
-// ACK carries the values in effect (clamped).
+// Empty payload: report; 3 bytes [rise_shift, fall_shift, smooth_bins]: set the TFT spectrum smoothing;
+// 4 bytes: the same plus [span] (SPECTRUM_SPAN_WIDE = 0: +-32 kHz, SPECTRUM_SPAN_NARROW = 1: +-3 kHz).
+// ACK carries the 4 values in effect (clamped).
 static void handle_spectrum(const frame_t* frame) {
-    if (frame->command.len == 3) {
+    if (frame->command.len == 3 || frame->command.len == 4) {
         spectrum_smoothing_t s = {frame->payload[0], frame->payload[1], frame->payload[2]};
         spectrum_set_smoothing(s);
+        if (frame->command.len == 4) spectrum_set_span(frame->payload[3]);
     } else if (frame->command.len != 0) {
         command_send_error(frame->command.seq, ERR_BAD_LENGTH, frame->command.len & 0xFF);
         return;
     }
     spectrum_smoothing_t s = spectrum_get_smoothing();
-    uint8_t reply[] = {s.rise_shift, s.fall_shift, s.smooth_bins};
+    uint8_t reply[] = {s.rise_shift, s.fall_shift, s.smooth_bins, spectrum_get_span()};
     command_send(RESP_ACK, frame->command.seq, reply, sizeof(reply));
 }
 

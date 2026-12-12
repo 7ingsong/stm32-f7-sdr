@@ -2,6 +2,7 @@
 #include "ssb_taps.h"
 #include "dsp.h"
 #include "i2s.h"
+#include "spectrum.h"
 
 /* ---- Demodulator: 64 kHz I/Q -> 8 kHz audio ---- */
 
@@ -53,6 +54,7 @@ uint8_t ssb_rx_get_volume(void) {
 
 static const uint32_t *queued_buf;
 static int queued_n;
+static int queued_audio; // 0: only the 8 kHz baseband for the narrow TFT spectrum, no audio
 
 static void demodulate(const uint32_t *buf, int n) {
     for (int i = 0; i < n; i++) {
@@ -66,8 +68,12 @@ static void demodulate(const uint32_t *buf, int n) {
         if (++b_count < 2) continue;
         b_count = 0;
 
-        const int16_t *xci = fir_push(&ci, sat16(fir_dot(taps_b, xbi, B_TAPS) >> 15)); // 8 kHz
-        const int16_t *xcq = fir_push(&cq, sat16(fir_dot(taps_b, xbq, B_TAPS) >> 15));
+        int16_t bb_i = sat16(fir_dot(taps_b, xbi, B_TAPS) >> 15); // 8 kHz complex baseband
+        int16_t bb_q = sat16(fir_dot(taps_b, xbq, B_TAPS) >> 15);
+        spectrum_baseband(bb_i, bb_q); // the narrow TFT spectrum
+        if (!queued_audio) continue;
+        const int16_t *xci = fir_push(&ci, bb_i);
+        const int16_t *xcq = fir_push(&cq, bb_q);
 
         // Real part of the complex band-pass: Re{(hr + j*hi)(I + j*Q)} = hr*I - hi*Q; LSB uses conjugate taps
         int32_t re = fir_dot(taps_c_re, xci, C_TAPS);
@@ -82,12 +88,13 @@ static void demodulate(const uint32_t *buf, int n) {
 }
 
 // Called from the main loop with each ADC DMA half-buffer: low half-word = ADC1 (I), high = ADC2 (Q)
-void ssb_rx_process_adc(const uint32_t *buf, int n) {
+void ssb_rx_process_adc(const uint32_t *buf, int n, int audio) {
     if (queued_n > 0) {
         demodulate(queued_buf, queued_n); // previous block not finished (shouldn't happen): finish it now
     }
     queued_buf = buf;
     queued_n = n;
+    queued_audio = audio;
 }
 
 void ssb_rx_poll(void) {

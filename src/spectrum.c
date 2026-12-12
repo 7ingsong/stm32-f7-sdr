@@ -7,21 +7,40 @@
 
 #define W        ILI9488_WIDTH
 #define HEADER   32                                // text rows above the spectrum: frequency, mode, step
-#define SPEC_ROWS (SPECTRUM_HEIGHT - HEADER)        // 128, a multiple of STRIPE
+#define SCALE    16                                // frequency scale under the spectrum (kHz from the LO)
+#define SPEC_ROWS (SPECTRUM_HEIGHT - HEADER - SCALE) // 112, a multiple of STRIPE
 #define WF_TOP   SPECTRUM_HEIGHT
 #define WF_ROWS  (ILI9488_HEIGHT - SPECTRUM_HEIGHT)
 #define STRIPE   4 // spectrum rows per DMA transfer
 
 // Levels are log2(power) in 1/16 steps (q4): 1 dB = 16 / 3.0103 = 5.3 q4
 #define DB_Q4(db)       ((db) * 16 * 100 / 301)
-#define SPECTRUM_RANGE  DB_Q4(70)  // dB from the bottom to the top of the spectrum
+#define SPECTRUM_RANGE  DB_Q4(70)  // dB from the bottom to the top of the spectrum: 112 rows, 10 dB = 16 rows
+#define DB_STEP_ROWS    16         // the dB grid: a line every 10 dB
 #define WATERFALL_RANGE DB_Q4(40)  // dB from black to white in the waterfall
 #define FLOOR_BELOW     DB_Q4(10)  // the bottom edge sits this far below the average bin (noise floor)
 
 static enum { IDLE, HEADER_DRAW, FFT, LEVELS, SPECTRUM, WATERFALL, SCROLL } state = IDLE;
 
-static int32_t re[FFT_N], im[FFT_N];
-static uint16_t bin_level[FFT_N];  // smoothed q4 level per bin, already in display order (-fs/2 .. +fs/2)
+/*
+ * Two spans. Wide: the ADC I/Q itself, 64 kHz around the LO, FFT_N points (250 Hz bins). Narrow: the 8 kHz
+ * baseband the SSB demodulator makes anyway (spectrum_baseband()), FFT_NARROW_N points (7.8 Hz bins), of which
+ * +-NARROW_HZ around the LO are shown (the baseband's decimation filter passes 3 kHz, stops from 5 kHz).
+ */
+#define NARROW_RATE   8000
+#define NARROW_HZ     3000
+#define NARROW_BINS   (2 * NARROW_HZ * FFT_NARROW_N / NARROW_RATE) // 768
+#define NARROW_HOP    (FFT_NARROW_N / 2)                       // a frame every 512 samples (64 ms): 50 % overlap
+#define MAX_BINS      (NARROW_BINS > FFT_N ? NARROW_BINS : FFT_N)
+
+static int32_t re[FFT_NARROW_N], im[FFT_NARROW_N];
+static uint16_t bin_level[MAX_BINS]; // smoothed q4 level per shown bin, in display order (left to right)
+
+static uint8_t span = SPECTRUM_SPAN_DEFAULT, span_shown = 0xFF; // span_shown: what the screen is set up for
+static int fft_n = FFT_N, fft_log2n = FFT_LOG2N, n_bins = FFT_N;
+
+static int16_t bb_i[FFT_NARROW_N], bb_q[FFT_NARROW_N]; // baseband ring
+static int bb_pos, bb_new;
 static uint8_t column_height[W];
 static uint8_t stripe[STRIPE * W / 2]; // RGB111: 2 pixels per byte
 static uint8_t wf_row[W * 3];          // RGB666
@@ -90,44 +109,158 @@ static void put_pixel(uint8_t *row, int x, uint8_t color) {
     *b = (x & 1) ? (uint8_t)((*b & 0x38) | color) : (uint8_t)((*b & 0x07) | color << 3);
 }
 
+// Draws row fy of a text whose top-left corner is at (x, row's y - fy); rows outside the font are skipped
+static void text_row(uint8_t *row, int fy, const FontDef *font, const char *text, int x, uint8_t color) {
+    if (fy < 0 || fy >= font->FontHeight) return;
+    for (const char *c = text; *c; c++, x += font->FontWidth) {
+        uint16_t bits = font->data[(*c - 32) * font->FontHeight + fy];
+        for (int fx = 0; bits && fx < font->FontWidth; fx++, bits <<= 1) {
+            if (bits & 0x8000) put_pixel(row, x + fx, color);
+        }
+    }
+}
+
+static int text_width(const FontDef *font, const char *text) {
+    int n = 0;
+    while (text[n]) n++;
+    return n * font->FontWidth;
+}
+
 static void fill_header_stripe(int y0) {
     uint8_t *row = stripe;
     for (int y = y0; y < y0 + STRIPE; y++, row += W / 2) {
         uint8_t bg = y == HEADER - 1 ? (C3_BLUE << 3 | C3_BLUE) : 0; // thin line under the header
         for (int i = 0; i < W / 2; i++) row[i] = bg;
         for (int l = 0; l < 3; l++) {
-            const label_t *lb = &labels[l];
-            int fy = y - lb->y;
-            if (fy < 0 || fy >= lb->font->FontHeight) continue;
-            int x = lb->x;
-            for (const char *c = lb->text; *c; c++, x += lb->font->FontWidth) {
-                uint16_t bits = lb->font->data[(*c - 32) * lb->font->FontHeight + fy];
-                for (int fx = 0; bits && fx < lb->font->FontWidth; fx++, bits <<= 1) {
-                    if (bits & 0x8000) put_pixel(row, x + fx, lb->color);
-                }
-            }
+            text_row(row, y - labels[l].y, labels[l].font, labels[l].text, labels[l].x, labels[l].color);
         }
     }
 }
 static uint16_t wf_line = WF_TOP; // GRAM line currently shown at the top of the waterfall
 
-enum { BG_PLAIN, BG_DOTS, BG_GRID };
-static uint8_t background[3][W / 2];
+/*
+ * Scales. Vertical grid (wide: every 8 kHz, narrow: every 1 kHz), labelled in kHz from the LO in the SCALE
+ * rows under the spectrum. Horizontal grid every 10 dB, labelled on the left in dB above the noise floor (the
+ * average bin, which compute_levels() keeps FLOOR_BELOW over the bottom edge, so it sits on a grid line: 0).
+ */
+#define DB_LABEL    C3_CYAN  // columns don't paint over pixels of this colour: the dB labels stay readable
+#define FLOOR_ROWS  (SPEC_ROWS * 10 / 70) // FLOOR_BELOW in rows: 16
+
+typedef struct {
+    int32_t lo_hz, hi_hz; // left and right edge, from the LO
+    int32_t grid_hz, tick_hz;
+} span_scale_t;
+
+static span_scale_t scale;
+static uint8_t is_grid[W];
+static int lo_x;
+
+static int x_of(int32_t hz) {
+    int x = (int)((hz - scale.lo_hz) * W / (scale.hi_hz - scale.lo_hz));
+    return x < 0 ? 0 : (x >= W ? W - 1 : x);
+}
+
+static void set_scale(void) {
+    if (span == SPECTRUM_SPAN_WIDE) {
+        scale = (span_scale_t){-32000, 32000, 8000, 4000};
+    } else {
+        scale = (span_scale_t){-NARROW_HZ, NARROW_HZ, 1000, 500};
+    }
+    for (int x = 0; x < W; x++) is_grid[x] = 0;
+    for (int32_t f = scale.lo_hz; f <= scale.hi_hz; f += scale.grid_hz) is_grid[x_of(f)] = 1;
+    lo_x = x_of(0);
+}
+
+static uint8_t background[SPEC_ROWS][W / 2]; // grid, LO line and dB labels: each frame starts from a copy
 static uint8_t tallest;
 
-static uint8_t background_pixel(int type, int x) {
-    if (x == W / 2) return C3_RED;                                   // LO
-    if (type == BG_GRID && (x & 3) == 0) return C3_BLUE;             // horizontal grid line, dotted
-    if (type != BG_PLAIN && x % 40 == 0) return C3_BLUE;             // vertical grid, dotted
+static uint8_t background_pixel(int y, int x) {
+    int from_bottom = SPEC_ROWS - y;
+    if (x == lo_x) return C3_RED;                                                       // LO
+    if (from_bottom % DB_STEP_ROWS == 0 && (x & 3) == 0) return C3_BLUE;                // dB grid, dotted
+    if ((y & 3) == 0 && is_grid[x]) return C3_BLUE;                                     // frequency grid, dotted
     return C3_BLACK;
 }
 
 static void build_backgrounds(void) {
-    for (int type = 0; type < 3; type++) {
+    for (int y = 0; y < SPEC_ROWS; y++) {
+        uint8_t *row = background[y];
         for (int x = 0; x < W; x += 2) {
-            background[type][x / 2] = (uint8_t)(background_pixel(type, x) << 3 | background_pixel(type, x + 1));
+            row[x / 2] = (uint8_t)(background_pixel(y, x) << 3 | background_pixel(y, x + 1));
+        }
+        // Label each dB line just under it, at the left edge
+        for (int line = 0; line < SPEC_ROWS; line += DB_STEP_ROWS) {
+            int db = (SPEC_ROWS - line - FLOOR_ROWS) / DB_STEP_ROWS * 10;
+            char t[4];
+            int n = 0;
+            if (db < 0) continue;
+            if (db >= 10) t[n++] = (char)('0' + db / 10 % 10);
+            t[n++] = '0';
+            t[n] = 0;
+            text_row(row, y - (line + 2), &Font_7x10, t, 2, DB_LABEL);
         }
     }
+}
+
+// kHz from the LO: "-24", "+8", "0" (signed when the LO is in the middle); "1.5" for a half kHz
+static void format_khz(int32_t hz, char *t) {
+    int n = 0;
+    int32_t a = hz < 0 ? -hz : hz;
+    if (hz < 0) t[n++] = '-';
+    else if (hz > 0 && scale.lo_hz < 0) t[n++] = '+';
+    if (a / 1000 >= 10) t[n++] = (char)('0' + a / 10000);
+    t[n++] = (char)('0' + a / 1000 % 10);
+    if (a % 1000) {
+        t[n++] = '.';
+        t[n++] = (char)('0' + a / 100 % 10);
+    }
+    t[n] = 0;
+}
+
+// The frequency scale under the spectrum: drawn when the span is set up (it doesn't change otherwise), blocking
+static void draw_scale(void) {
+    ili9488_set_format(ILI9488_RGB111);
+    ili9488_set_window(0, HEADER + SPEC_ROWS, W - 1, SPECTRUM_HEIGHT - 1);
+    for (int y0 = 0; y0 < SCALE; y0 += STRIPE) {
+        uint8_t *row = stripe;
+        for (int y = y0; y < y0 + STRIPE; y++, row += W / 2) {
+            for (int i = 0; i < W / 2; i++) row[i] = 0;
+            for (int32_t f = scale.lo_hz; f <= scale.hi_hz; f += scale.tick_hz) {
+                int x = x_of(f);
+                int major = (f - scale.lo_hz) % scale.grid_hz == 0;
+                if (y < (major ? 4 : 2)) put_pixel(row, x, f == 0 ? C3_RED : C3_WHITE); // ticks
+                if (!major || f == scale.lo_hz || f == scale.hi_hz) continue;
+                char t[8];
+                format_khz(f, t);
+                text_row(row, y - 5, &Font_7x10, t, x - text_width(&Font_7x10, t) / 2, f == 0 ? C3_RED : C3_WHITE);
+            }
+            text_row(row, y - 5, &Font_7x10, "kHz", W - 1 - text_width(&Font_7x10, "kHz"), C3_CYAN);
+        }
+        ili9488_write(stripe, sizeof(stripe));
+    }
+}
+
+// Switch the screen and the FFT to the selected span; only between frames (state IDLE)
+static void apply_span(void) {
+    span_shown = span;
+    if (span == SPECTRUM_SPAN_WIDE) {
+        fft_n = FFT_N; fft_log2n = FFT_LOG2N; n_bins = FFT_N;
+    } else {
+        fft_n = FFT_NARROW_N; fft_log2n = FFT_NARROW_LOG2N; n_bins = NARROW_BINS;
+        bb_new = 0;
+    }
+    for (int b = 0; b < MAX_BINS; b++) bin_level[b] = (uint16_t)floor_q4;
+    set_scale();
+    build_backgrounds();
+    draw_scale();
+}
+
+void spectrum_set_span(uint8_t s) {
+    span = s == SPECTRUM_SPAN_WIDE ? SPECTRUM_SPAN_WIDE : SPECTRUM_SPAN_NARROW;
+}
+
+uint8_t spectrum_get_span(void) {
+    return span;
 }
 
 void spectrum_set_smoothing(spectrum_smoothing_t s) {
@@ -141,20 +274,21 @@ spectrum_smoothing_t spectrum_get_smoothing(void) {
 }
 
 void spectrum_init(void) {
-    build_backgrounds();
     ili9488_fill_rect(0, 0, ILI9488_WIDTH, ILI9488_HEIGHT, 0, 0, 0);
     // Vertical scroll: top SPECTRUM_HEIGHT lines fixed, the rest scrolls (VSCRDEF), starting at WF_TOP (VSCRSADD)
     uint8_t def[] = {0, WF_TOP, WF_ROWS >> 8, WF_ROWS & 0xFF, 0, 0};
     ili9488_command(0x33, def, sizeof(def));
     uint8_t start[] = {WF_TOP >> 8, WF_TOP & 0xFF};
     ili9488_command(0x37, start, sizeof(start));
+    apply_span();
 }
 
 // Windowed samples go straight to their bit-reversed slots, so the in-place FFT needs no reorder pass
 volatile uint8_t spectrum_debug_pause;
 
 void spectrum_capture(const uint32_t *adc, int n) {
-    if (state != IDLE || spectrum_debug_pause || n < FFT_N || ++capture_count < SPECTRUM_CAPTURE_EVERY) {
+    if (span_shown != SPECTRUM_SPAN_WIDE || state != IDLE || spectrum_debug_pause || n < FFT_N ||
+        ++capture_count < SPECTRUM_CAPTURE_EVERY) {
         return;
     }
     capture_count = 0;
@@ -162,8 +296,29 @@ void spectrum_capture(const uint32_t *adc, int n) {
         int32_t w = fft_window[i];
         int32_t si = (int32_t)(adc[i] & 0xFFFF) - 2048;
         int32_t sq = (int32_t)(adc[i] >> 16) - 2048;
-        re[fft_bitrev[i]] = (si * w) >> 7; // 12-bit x Q15 -> ~20 bits: room for the FFT's x256 growth in int32
-        im[fft_bitrev[i]] = (sq * w) >> 7;
+        int k = fft_bitrev[i] >> (FFT_NARROW_LOG2N - FFT_LOG2N); // 8-bit reversal from the 10-bit table
+        re[k] = (si * w) >> 7; // 12-bit x Q15 -> ~20 bits: room for the FFT's x256 growth in int32
+        im[k] = (sq * w) >> 7;
+    }
+    fft_stage = 0;
+    state = FFT;
+}
+
+void spectrum_baseband(int16_t i, int16_t q) {
+    bb_i[bb_pos] = i;
+    bb_q[bb_pos] = q;
+    bb_pos = (bb_pos + 1) & (FFT_NARROW_N - 1);
+    if (span_shown != SPECTRUM_SPAN_NARROW || ++bb_new < NARROW_HOP || state != IDLE || spectrum_debug_pause) {
+        return;
+    }
+    bb_new = 0;
+    // The ring holds the last FFT_NARROW_N samples, oldest at bb_pos. The DC (the ADC offset) is kept, as in the
+    // wide span: it shows as the peak at the LO
+    for (int k = 0; k < FFT_NARROW_N; k++) {
+        int j = (bb_pos + k) & (FFT_NARROW_N - 1);
+        int32_t w = fft_window_narrow[k];
+        re[fft_bitrev[k]] = (bb_i[j] * w) >> 11; // 16-bit x Q15 -> 20 bits: room for x1024 growth
+        im[fft_bitrev[k]] = (bb_q[j] * w) >> 11;
     }
     fft_stage = 0;
     state = FFT;
@@ -171,8 +326,8 @@ void spectrum_capture(const uint32_t *adc, int n) {
 
 // One radix-2 decimation-in-time stage (128 butterflies)
 static void fft_run_stage(int s) {
-    int half = 1 << s, step = FFT_N / (2 * half);
-    for (int k = 0; k < FFT_N; k += 2 * half) {
+    int half = 1 << s, step = FFT_NARROW_N / (2 * half); // the twiddle table is for FFT_NARROW_N
+    for (int k = 0; k < fft_n; k += 2 * half) {
         for (int j = 0; j < half; j++) {
             int a = k + j, b = a + half;
             int32_t wr = fft_cos[j * step], wi = -fft_sin[j * step];
@@ -201,29 +356,31 @@ static int32_t smoothed_bin(int b) {
     if (!smoothing.smooth_bins) {
         return bin_level[b];
     }
-    int32_t l = bin_level[b > 0 ? b - 1 : b], r = bin_level[b < FFT_N - 1 ? b + 1 : b];
+    int32_t l = bin_level[b > 0 ? b - 1 : b], r = bin_level[b < n_bins - 1 ? b + 1 : b];
     return (l + 2 * bin_level[b] + r) / 4;
 }
 
 static void compute_levels(void) {
     int32_t sum = 0;
-    for (int b = 0; b < FFT_N; b++) {
-        int k = (b + FFT_N / 2) & (FFT_N - 1); // fftshift: negative frequencies on the left
+    for (int b = 0; b < n_bins; b++) {
+        int k;
+        if (span_shown == SPECTRUM_SPAN_WIDE) k = (b + FFT_N / 2) & (FFT_N - 1); // fftshift: negative on the left
+        else k = (b - n_bins / 2) & (FFT_NARROW_N - 1);                           // -NARROW_HZ .. +NARROW_HZ
         uint64_t p = (uint64_t)((int64_t)re[k] * re[k]) + (uint64_t)((int64_t)im[k] * im[k]);
         int32_t level = log2_q4(p);
         int32_t delta = level - (int32_t)bin_level[b];
         bin_level[b] += delta / (1 << (delta > 0 ? smoothing.rise_shift : smoothing.fall_shift)); // fast up, slow down
         sum += bin_level[b];
     }
-    int32_t target = sum / FFT_N - FLOOR_BELOW; // most bins are noise: track it so no level setup is needed
+    int32_t target = sum / n_bins - FLOOR_BELOW; // most bins are noise: track it so no level setup is needed
     floor_q4 += (target - floor_q4) / 8;
 
     tallest = 0;
     for (int x = 0; x < W; x++) {
-        // Screen columns sit between bins (256 -> 320): interpolate instead of repeating a bin as a step
-        int32_t pos = x * (FFT_N - 1) * 256 / (W - 1); // bin position, 8 fractional bits
+        // Screen columns sit between bins (256 -> 320; 768 -> 320 in narrow, every 2nd-3rd bin): interpolate instead of repeating a bin as a step
+        int32_t pos = x * (n_bins - 1) * 256 / (W - 1); // bin position, 8 fractional bits
         int b = pos >> 8, frac = pos & 255;
-        int32_t lo = smoothed_bin(b), hi = b + 1 < FFT_N ? smoothed_bin(b + 1) : lo;
+        int32_t lo = smoothed_bin(b), hi = b + 1 < n_bins ? smoothed_bin(b + 1) : lo;
         int32_t v = lo + (hi - lo) * frac / 256 - floor_q4;
         int32_t h = v * SPEC_ROWS / SPECTRUM_RANGE;
         column_height[x] = h < 0 ? 0 : (h >= SPEC_ROWS ? SPEC_ROWS - 1 : h);
@@ -238,14 +395,16 @@ static void compute_levels(void) {
 
 /*
  * Rendering cost matters (it competes with the radio DSP): instead of computing every pixel, each row starts
- * from one of three precomputed backgrounds (plain, vertical-grid dots, horizontal grid line, all with the LO
- * line) and only columns tall enough to reach the row get painted green. Rows above the tallest column are a copy.
+ * from its precomputed background row (grid, LO line, dB labels) and only columns tall enough to reach the row
+ * get painted green, except over label pixels. Rows above the tallest column are a plain copy.
  */
+#define LABEL_HI(v) ((((v) >> 3) & 7) == DB_LABEL)
+#define LABEL_LO(v) (((v) & 7) == DB_LABEL)
 // y0 counts rows of the spectrum area (0 = its top, just under the header)
 static void fill_stripe(int y0) {
     uint8_t *p = stripe;
     for (int y = y0; y < y0 + STRIPE; y++, p += W / 2) {
-        const uint8_t *bg = background[(y & 31) == 0 ? BG_GRID : (y & 3) == 0 ? BG_DOTS : BG_PLAIN];
+        const uint8_t *bg = background[y];
         int threshold = SPEC_ROWS - y; // a column reaches this row if its height is at least this
         if (tallest < threshold) {
             for (int i = 0; i < W / 2; i++) p[i] = bg[i];
@@ -253,8 +412,8 @@ static void fill_stripe(int y0) {
         }
         for (int i = 0; i < W / 2; i++) {
             uint8_t v = bg[i];
-            if (column_height[2 * i] >= threshold) v = (uint8_t)((v & 0x07) | C3_GREEN << 3);
-            if (column_height[2 * i + 1] >= threshold) v = (uint8_t)((v & 0x38) | C3_GREEN);
+            if (column_height[2 * i] >= threshold && !LABEL_HI(v)) v = (uint8_t)((v & 0x07) | C3_GREEN << 3);
+            if (column_height[2 * i + 1] >= threshold && !LABEL_LO(v)) v = (uint8_t)((v & 0x38) | C3_GREEN);
             p[i] = v;
         }
     }
@@ -269,7 +428,9 @@ void spectrum_poll(void) {
     }
     switch (state) {
     case IDLE:
-        if (header_changed()) {
+        if (span != span_shown) {
+            apply_span(); // blocking, but only ~10 KB to the panel
+        } else if (header_changed()) {
             build_header();
             ili9488_set_format(ILI9488_RGB111);
             ili9488_set_window(0, 0, W - 1, HEADER - 1);
@@ -287,14 +448,14 @@ void spectrum_poll(void) {
         break;
     case FFT:
         fft_run_stage(fft_stage);
-        if (++fft_stage == FFT_LOG2N) {
+        if (++fft_stage == fft_log2n) {
             state = LEVELS;
         }
         break;
     case LEVELS:
         compute_levels();
         ili9488_set_format(ILI9488_RGB111);
-        ili9488_set_window(0, HEADER, W - 1, SPECTRUM_HEIGHT - 1);
+        ili9488_set_window(0, HEADER, W - 1, HEADER + SPEC_ROWS - 1);
         stripe_y = 0;
         state = SPECTRUM;
         break;

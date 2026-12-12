@@ -3,7 +3,7 @@
 #include <stdint.h>
 
 /*
- * Spectrum + waterfall of the receiver input (ADC I/Q, 64 kHz, +-32 kHz around the LO) on the ILI9488.
+ * Spectrum + waterfall of the receiver on the ILI9488: the ADC I/Q (+-32 kHz around the LO) or +-3 kHz.
  * Portrait 320x480: spectrum in the top SPECTRUM_HEIGHT rows (3-bit colour, redrawn in stripes by DMA),
  * waterfall below (18-bit colour, one new row per frame, moved by the panel's hardware vertical scroll).
  * Everything runs in small steps from spectrum_poll() so the main loop (and the I2S audio) never stalls.
@@ -32,6 +32,14 @@
 
 #define SPECTRUM_SHIFT_MAX 7
 
+// Span: wide = the whole +-32 kHz of the ADC, narrow = +-3 kHz around the LO (from the demodulator's
+// 8 kHz baseband, 7.8 Hz resolution). CMD_SPECTRUM switches at runtime.
+#define SPECTRUM_SPAN_WIDE   0
+#define SPECTRUM_SPAN_NARROW 1
+#ifndef SPECTRUM_SPAN_DEFAULT
+#define SPECTRUM_SPAN_DEFAULT SPECTRUM_SPAN_NARROW
+#endif
+
 typedef struct {
     uint8_t rise_shift;   // 0..SPECTRUM_SHIFT_MAX
     uint8_t fall_shift;   // 0..SPECTRUM_SHIFT_MAX
@@ -41,8 +49,12 @@ typedef struct {
 void spectrum_set_smoothing(spectrum_smoothing_t s); // out-of-range values are clamped
 spectrum_smoothing_t spectrum_get_smoothing(void);
 
+void spectrum_set_span(uint8_t span);                    // SPECTRUM_SPAN_WIDE or _NARROW, applied between frames
+uint8_t spectrum_get_span(void);
+
 void spectrum_init(void);                                // after ili9488_init(); blocks ~0.2 s clearing the screen
 void spectrum_capture(const uint32_t *adc, int n);       // every ADC DMA half-buffer (I low half-word, Q high)
+void spectrum_baseband(int16_t i, int16_t q);            // every 8 kHz baseband sample of the SSB demodulator
 void spectrum_poll(void);                                // every main-loop pass; one short step per call
 
 #endif
