@@ -29,7 +29,7 @@ void mic_init(void) {
     sample_clock_init();
 
     hadc3.Instance = ADC3;
-    hadc3.Init.ClockPrescaler = ADC_CLOCK_SYNC_PCLK_DIV4; // common to all ADCs: same as adc.c
+    hadc3.Init.ClockPrescaler = ADC_CLOCK_SYNC_PCLK_DIV8; // common to all ADCs: same as adc.c
     hadc3.Init.Resolution = ADC_RESOLUTION_12B;
     hadc3.Init.ScanConvMode = DISABLE;
     hadc3.Init.ContinuousConvMode = DISABLE;
@@ -45,7 +45,7 @@ void mic_init(void) {
     ADC_ChannelConfTypeDef ch = {0};
     ch.Channel = ADC_CHANNEL_3;
     ch.Rank = 1;
-    ch.SamplingTime = ADC_SAMPLETIME_144CYCLES; // 5.8 us of the 15.6 us period
+    ch.SamplingTime = ADC_SAMPLETIME_144CYCLES; // 11.6 us of the 15.6 us period
     HAL_ADC_ConfigChannel(&hadc3, &ch);
 
     hdma_mic.Instance = DMA2_Stream1;
