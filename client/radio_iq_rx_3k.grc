@@ -1,0 +1,188 @@
+options:
+  parameters: {author: singsong, catch_exceptions: 'True', category: '[GRC Hier Blocks]',
+    cmake_opt: '', comment: '', copyright: '', description: '', gen_cmake: 'On', gen_linking: dynamic,
+    generate_options: qt_gui, hier_block_src_path: '.:', id: radio_iq_rx_3k, max_nouts: '0',
+    output_language: python, placement: '(0,0)', qt_qss_theme: '', realtime_scheduling: '',
+    run: 'True', run_command: '{python} -u {filename}', run_options: prompt, sizing_mode: fixed,
+    thread_safe_setters: '', title: SSB RX 3 kHz, window_size: '(1000,1000)'}
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [8, 8]
+    rotation: 0
+    state: enabled
+blocks:
+- name: samp_rate
+  id: variable
+  parameters: {comment: '', value: 64e3}
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [200, 12]
+    rotation: 0
+    state: enabled
+- name: value
+  id: variable_qtgui_range
+  parameters: {comment: '', gui_hint: '', label: '', min_len: '200', orient: QtCore.Qt.Horizontal,
+    rangeType: float, start: -samp_rate//2, step: '1', stop: samp_rate//2, value: '0',
+    widget: counter_slider}
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [320, 8.0]
+    rotation: 0
+    state: enabled
+- name: analog_sig_source_x_0
+  id: analog_sig_source_x
+  parameters: {affinity: '', alias: '', amp: '1', comment: '', freq: value, maxoutbuf: '0',
+    minoutbuf: '0', offset: '0', phase: '0', samp_rate: samp_rate, showports: 'False',
+    type: complex, waveform: analog.GR_COS_WAVE}
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [216, 292.0]
+    rotation: 0
+    state: enabled
+- name: audio_sink_0
+  id: audio_sink
+  parameters: {affinity: '', alias: '', comment: '', device_name: '', num_inputs: '1',
+    ok_to_block: 'False', samp_rate: '48000'}
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [1400, 236]
+    rotation: 0
+    state: enabled
+- name: blocks_multiply_xx_0
+  id: blocks_multiply_xx
+  parameters: {affinity: '', alias: '', comment: '', maxoutbuf: '2048', minoutbuf: '0',
+    num_inputs: '2', type: complex, vlen: '1'}
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [496, 228.0]
+    rotation: 0
+    state: enabled
+- name: network_udp_source_0
+  id: network_udp_source
+  parameters: {affinity: '', alias: '', comment: '', header: '0', ipv6: 'False', maxoutbuf: '2048',
+    minoutbuf: '0', notify_missed: 'False', payloadsize: '512', port: '2001', src_zeros: 'False',
+    type: complex, vlen: '1'}
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [176, 132.0]
+    rotation: 0
+    state: enabled
+- name: qtgui_freq_sink_x_0
+  id: qtgui_freq_sink_x
+  parameters: {affinity: '', alias: '', alpha1: '1.0', alpha10: '1.0', alpha2: '1.0',
+    alpha3: '1.0', alpha4: '1.0', alpha5: '1.0', alpha6: '1.0', alpha7: '1.0', alpha8: '1.0',
+    alpha9: '1.0', autoscale: 'False', average: '1.0', axislabels: 'True', bw: bb_rate,
+    color1: '"blue"', color10: '"dark blue"', color2: '"red"', color3: '"green"',
+    color4: '"black"', color5: '"cyan"', color6: '"magenta"', color7: '"yellow"',
+    color8: '"dark red"', color9: '"dark green"', comment: '', ctrlpanel: 'False',
+    fc: '0', fftsize: '512', freqhalf: 'True', grid: 'True', gui_hint: '', label: Relative
+      Gain, label1: '', label10: '''''', label2: '''''', label3: '''''', label4: '''''',
+    label5: '''''', label6: '''''', label7: '''''', label8: '''''', label9: '''''',
+    legend: 'True', maxoutbuf: '0', minoutbuf: '0', name: '"+-4 kHz around the LO
+      (8 kS/s, 15.6 Hz bins)"', nconnections: '1', norm_window: 'False', showports: 'False',
+    tr_chan: '0', tr_level: '0.0', tr_mode: qtgui.TRIG_MODE_FREE, tr_tag: '""', type: complex,
+    units: dB, update_time: '0.05', width1: '1', width10: '1', width2: '1', width3: '1',
+    width4: '1', width5: '1', width6: '1', width7: '1', width8: '1', width9: '1',
+    wintype: window.WIN_BLACKMAN_hARRIS, ymax: '10', ymin: '-140'}
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [800, 380]
+    rotation: 0
+    state: enabled
+- name: bb_rate
+  id: variable
+  parameters: {comment: '', value: '8000'}
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [520, 12]
+    rotation: 0
+    state: enabled
+- name: sideband
+  id: variable_qtgui_chooser
+  parameters: {comment: '', gui_hint: '', label: Sideband, label0: USB, label1: LSB,
+    label2: '', label3: '', label4: '', labels: '[]', num_opts: '2', option0: '1',
+    option1: '-1', option2: '2', option3: '3', option4: '4', options: '[0, 1, 2]',
+    orient: Qt.QHBoxLayout, type: int, value: '1', widget: radio_buttons}
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [640, 12]
+    rotation: 0
+    state: enabled
+- name: lpf_decim
+  id: low_pass_filter
+  parameters: {affinity: '', alias: '', comment: '', maxoutbuf: '512', minoutbuf: '0',
+    type: fir_filter_ccf, decim: int(samp_rate // bb_rate), interp: '1', gain: '1',
+    samp_rate: samp_rate, cutoff_freq: '3400', width: '1000', win: window.WIN_HAMMING,
+    beta: '6.76'}
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [560, 220]
+    rotation: 0
+    state: enabled
+- name: ssb_filter
+  id: band_pass_filter
+  parameters: {affinity: '', alias: '', comment: '', maxoutbuf: '512', minoutbuf: '0',
+    type: fir_filter_ccc, decim: '1', interp: '1', gain: '1', samp_rate: bb_rate,
+    low_cutoff_freq: (300 if sideband > 0 else -3000), high_cutoff_freq: (3000 if
+      sideband > 0 else -300), width: '200', win: window.WIN_HAMMING, beta: '6.76'}
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [800, 220]
+    rotation: 0
+    state: enabled
+- name: to_audio
+  id: blocks_complex_to_real
+  parameters: {affinity: '', alias: '', comment: '', maxoutbuf: '512', minoutbuf: '0',
+    vlen: '1'}
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [1040, 240]
+    rotation: 0
+    state: enabled
+- name: resamp_48k
+  id: rational_resampler_xxx
+  parameters: {affinity: '', alias: '', comment: '', maxoutbuf: '2048', minoutbuf: '0',
+    type: fff, interp: '6', decim: '1', taps: '[]', fbw: '0'}
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [1200, 220]
+    rotation: 0
+    state: enabled
+connections:
+- [network_udp_source_0, '0', blocks_multiply_xx_0, '0']
+- [analog_sig_source_x_0, '0', blocks_multiply_xx_0, '1']
+- [blocks_multiply_xx_0, '0', lpf_decim, '0']
+- [lpf_decim, '0', qtgui_freq_sink_x_0, '0']
+- [lpf_decim, '0', ssb_filter, '0']
+- [ssb_filter, '0', to_audio, '0']
+- [to_audio, '0', resamp_48k, '0']
+- [resamp_48k, '0', audio_sink_0, '0']
+metadata: {file_format: 1, grc_version: 3.10.12.0}

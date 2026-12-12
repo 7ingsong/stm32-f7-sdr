@@ -1,6 +1,6 @@
 from iqlib import (
     DeviceClient, ProtocolError, build_frame, u12_bytes_to_cf32,
-    CMD_IQ_STREAM_TX, CMD_IQ_STREAM_TX_INFO, CMD_IQ_STREAM_TX_STOP, CMD_IQ_STREAM_RX_STOP, CMD_SET_FREQ,
+    CMD_IQ_STREAM_TX, CMD_IQ_STREAM_TX_INFO, CMD_IQ_STREAM_TX_STOP, CMD_IQ_STREAM_RX_STOP, CMD_SET_FREQ, CMD_SPECTRUM,
     RESP_ACK, RESP_ERR, RESP_IQ_STREAM_RX, RESP_IQ_STREAM_TX_INFO, ERR_NAMES,
 )
 from send import GnuRadioSink
@@ -105,9 +105,18 @@ class DuplexClient:
         payload = b"" if hz is None else struct.pack("<I", int(hz))
         return struct.unpack("<I", self.request(CMD_SET_FREQ, payload=payload))[0]
 
+    SPANS = {"wide": DeviceClient.SPAN_WIDE, "narrow": DeviceClient.SPAN_NARROW}
+
+    def set_span(self, name=None):
+        """TFT spectrum span: "wide" (+-32 kHz) or "narrow" (+-3 kHz); None just reads. Returns the span name."""
+        cur = self.request(CMD_SPECTRUM)
+        if name is not None:
+            cur = self.request(CMD_SPECTRUM, payload=bytes(cur[:3]) + bytes([self.SPANS[name]]))
+        return "narrow" if cur[3] == DeviceClient.SPAN_NARROW else "wide"
+
 
 def console_loop(duplex: DuplexClient, stop: threading.Event):
-    print("Commands: f <Hz> (e.g. f 7100000), f (show current), q (quit)")
+    print("Commands: f <Hz> (e.g. f 7100000), f (show current), s wide|narrow (TFT spectrum +-32/+-3 kHz), s, q (quit)")
     for line in sys.stdin:
         parts = line.split()
         if not parts:
@@ -120,6 +129,10 @@ def console_loop(duplex: DuplexClient, stop: threading.Event):
                 print(f"LO = {duplex.set_frequency()} Hz")
             elif parts[0] == "f":
                 print(f"LO = {duplex.set_frequency(int(parts[1]))} Hz")
+            elif parts[0] == "s" and len(parts) == 1:
+                print(f"TFT spectrum: {duplex.set_span()}")
+            elif parts[0] == "s" and parts[1] in DuplexClient.SPANS:
+                print(f"TFT spectrum: {duplex.set_span(parts[1])}")
             else:
                 print("Unknown command")
         except ValueError:
