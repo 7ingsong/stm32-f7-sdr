@@ -5,13 +5,13 @@
  * STM32F722RET6 SDR board (schematic "STM32F722-SDR" V1.0, 2026-10-22): pins and clocks in one place.
  *
  * Clock tree
- *   HSE = 8 MHz, from one of two sources (BOARD_HSE_SI5351):
+ *   HSE = BOARD_HSE_HZ (8 MHz by default, set in CMake: -DBOARD_HSE_HZ=...), from one of two sources (BOARD_HSE_SI5351):
  *     1: Si5351 CLK2 -> R54 -> PH0, HSE bypass (X2 removed, R54 fitted), the default. The MCU boots on HSI
  *        16 MHz and programs the Si5351 over I2C1 (clocked from HSI, so independent of SYSCLK) before switching
  *        to the PLL. MCU, sample clock, I2S and USB then all run from the 0.5 ppm TCXO, in step with the LO.
  *     0: crystal X2 on PH0/PH1 (schematic: DNP), HSE oscillator on; CLK2 stays off.
  *   The Si5351 itself (LO-I / LO-Q) always runs from its own 26 MHz TCXO X3.
- *     PLL:    8 MHz / M 4 = 2 MHz -> x N 216 = 432 MHz -> / P 2 = 216 MHz SYSCLK, / Q 9 = 48 MHz USB
+ *     PLL:    HSE / M (HSE / 2 MHz, 4 at 8 MHz) = 2 MHz -> x N 216 = 432 MHz -> / P 2 = 216 MHz SYSCLK, / Q 9 = 48 MHz USB
  *     PLLI2S: 2 MHz x 216 = 432 MHz -> / R 6 = 72 MHz I2S clock (same as the F103's SYSCLK: 48913 Hz frames)
  *     HCLK 216 MHz, APB1 54 MHz, APB2 108 MHz; TIMPRE set: every timer runs at 216 MHz
  *
@@ -30,6 +30,17 @@
 // HSE source, see above. Must match the board: crystal and Si5351 must not both drive OSC_IN.
 #ifndef BOARD_HSE_SI5351
 #define BOARD_HSE_SI5351 1
+#endif
+
+#ifndef BOARD_HSE_HZ
+#define BOARD_HSE_HZ 8000000U
+#endif
+// The PLL input stays at 2 MHz, so HSE must be a whole number of 2 MHz (6..26 MHz keeps the Si5351 PLL >= 600 MHz)
+#if (BOARD_HSE_HZ % 2000000U) || BOARD_HSE_HZ < 6000000U || BOARD_HSE_HZ > 26000000U
+#error "BOARD_HSE_HZ must be a multiple of 2 MHz in 6..26 MHz"
+#endif
+#if !BOARD_HSE_SI5351 && BOARD_HSE_HZ != 8000000U
+#error "crystal X2 is 8 MHz: other HSE frequencies need BOARD_HSE_SI5351"
 #endif
 
 #define SYSCLK_HZ    216000000U

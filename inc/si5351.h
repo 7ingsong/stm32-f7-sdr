@@ -84,7 +84,7 @@ void si5351_SetupPLL(si5351PLL_t pll, si5351PLLConfig_t* conf);
 int si5351_SetupOutput(uint8_t output, si5351PLL_t pllSource, si5351DriveStrength_t driveStength, si5351OutputConfig_t* conf, uint8_t phaseOffset);
 
 void si5351_init();
-void si5351_clk2_8mhz();
+void si5351_clk2_mcu(void); // CLK2 = BOARD_HSE_HZ for the MCU (board.h)
 // LO-Q phase trim (steps of 90/div deg, ~1 deg at 10 MHz) to correct I/Q quadrature skew on the board.
 // +6 was found by sweeping at 10 MHz in duplex: it took the TX->RX image from +1 dB to -10 dB.
 // In degrees it scales with frequency (~3 deg per step at 30 MHz), so other bands may want another value.

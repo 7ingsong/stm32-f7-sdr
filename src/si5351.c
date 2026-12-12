@@ -450,11 +450,12 @@ void si5351_init() {
     si5351_Init(correction);
 }
 
-void si5351_clk2_8mhz() {
+// CLK2 = the MCU's HSE (BOARD_HSE_HZ) from PLLB, so LO retunes (PLLA) never interrupt it
+void si5351_clk2_mcu(void) {
     si5351PLLConfig_t pll_conf;
     si5351OutputConfig_t out_conf;
 
-    si5351_CalcIQ(8000000, &pll_conf, &out_conf);
+    si5351_CalcIQ(BOARD_HSE_HZ, &pll_conf, &out_conf);
     si5351_SetupOutput(2, SI5351_PLL_B, SI5351_DRIVE_STRENGTH_2MA, &out_conf, 0);
     si5351_SetupPLL(SI5351_PLL_B, &pll_conf);
 

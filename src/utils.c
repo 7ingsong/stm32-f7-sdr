@@ -10,8 +10,8 @@ static void clock_fail(void) {
 }
 
 /*
- * HSI 16 MHz -> 216 MHz PLL from the 8 MHz HSE (crystal X2, or the Si5351 CLK2: BOARD_HSE_SI5351 in board.h;
- * in that case call it after si5351_clk2_8mhz()).
+ * HSI 16 MHz -> 216 MHz PLL from the HSE (BOARD_HSE_HZ: crystal X2, or the Si5351 CLK2: BOARD_HSE_SI5351 in board.h;
+ * in that case call it after si5351_clk2_mcu()).
  * The HAL tick keeps counting milliseconds across the switch (HAL_RCC_ClockConfig() re-arms SysTick).
  */
 void clock_init(void) {
@@ -38,7 +38,7 @@ void clock_init(void) {
 #endif
     osc.PLL.PLLState = RCC_PLL_ON;
     osc.PLL.PLLSource = RCC_PLLSOURCE_HSE;
-    osc.PLL.PLLM = 4;              // 2 MHz VCO input (shared with PLLI2S)
+    osc.PLL.PLLM = BOARD_HSE_HZ / 2000000U; // 2 MHz VCO input (shared with PLLI2S)
     osc.PLL.PLLN = 216;            // 432 MHz VCO
     osc.PLL.PLLP = RCC_PLLP_DIV2;  // 216 MHz
     osc.PLL.PLLQ = 9;              // 48 MHz for USB

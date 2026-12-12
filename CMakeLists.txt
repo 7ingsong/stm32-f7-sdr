@@ -42,6 +42,11 @@ add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
 # USB instance of the application glue (usbd_conf.c)
 add_compile_definitions(USE_USB_FS)
 
+# HSE frequency (see inc/board.h): the 8 MHz crystal X2, or whatever Si5351 CLK2 is set to. HAL needs it as well
+# (HSE_VALUE) to work out SYSCLK and the 1 ms SysTick, so it goes to every target, the libraries included.
+set(BOARD_HSE_HZ 8000000 CACHE STRING "HSE frequency in Hz: a multiple of 2 MHz, 6..26 MHz")
+add_compile_definitions(BOARD_HSE_HZ=${BOARD_HSE_HZ}U HSE_VALUE=${BOARD_HSE_HZ}U)
+
 # Debug builds: DEBUG -> USE_FULL_ASSERT (see inc/stm32f7xx_hal_conf.h), also for the HAL library
 add_compile_definitions($<$<CONFIG:Debug>:DEBUG>)
 

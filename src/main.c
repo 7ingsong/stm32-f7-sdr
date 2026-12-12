@@ -23,7 +23,7 @@ int main(void) {
 
 #if BOARD_HSE_SI5351
     si5351_init();      // I2C1 on HSI; all outputs off
-    si5351_clk2_8mhz(); // HSE for the MCU
+    si5351_clk2_mcu();  // HSE for the MCU (BOARD_HSE_HZ)
     clock_init();       // -> 216 MHz
 #else
     clock_init();       // -> 216 MHz from the 8 MHz crystal
