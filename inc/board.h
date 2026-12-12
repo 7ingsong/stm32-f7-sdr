@@ -6,9 +6,10 @@
  *
  * Clock tree
  *   HSE = 8 MHz, from one of two sources (BOARD_HSE_SI5351):
- *     0: crystal X2 on PH0/PH1 (fitted on the board, although the schematic marks it DNP), HSE oscillator on;
- *     1: Si5351 CLK2 -> R54 -> PH0, HSE bypass (X2 removed, R54 fitted). The MCU then boots on HSI 16 MHz and
- *        programs the Si5351 over I2C1 (clocked from HSI, so independent of SYSCLK) before switching to the PLL.
+ *     1: Si5351 CLK2 -> R54 -> PH0, HSE bypass (X2 removed, R54 fitted), the default. The MCU boots on HSI
+ *        16 MHz and programs the Si5351 over I2C1 (clocked from HSI, so independent of SYSCLK) before switching
+ *        to the PLL. MCU, sample clock, I2S and USB then all run from the 0.5 ppm TCXO, in step with the LO.
+ *     0: crystal X2 on PH0/PH1 (schematic: DNP), HSE oscillator on; CLK2 stays off.
  *   The Si5351 itself (LO-I / LO-Q) always runs from its own 26 MHz TCXO X3.
  *     PLL:    8 MHz / M 4 = 2 MHz -> x N 216 = 432 MHz -> / P 2 = 216 MHz SYSCLK, / Q 9 = 48 MHz USB
  *     PLLI2S: 2 MHz x 216 = 432 MHz -> / R 6 = 72 MHz I2S clock (same as the F103's SYSCLK: 48913 Hz frames)
@@ -28,7 +29,7 @@
 
 // HSE source, see above. Must match the board: crystal and Si5351 must not both drive OSC_IN.
 #ifndef BOARD_HSE_SI5351
-#define BOARD_HSE_SI5351 0
+#define BOARD_HSE_SI5351 1
 #endif
 
 #define SYSCLK_HZ    216000000U

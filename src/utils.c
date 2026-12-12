@@ -22,6 +22,14 @@ void clock_init(void) {
     __HAL_RCC_PWR_CLK_ENABLE();
     __HAL_PWR_VOLTAGESCALING_CONFIG(PWR_REGULATOR_VOLTAGE_SCALE1);
 
+    // Start from HSE off with HSEBYP clear: a reset from the debugger can leave HSEBYP set by a previous
+    // (bypass) firmware, and HAL's RCC_HSE_ON only sets HSEON, so the crystal oscillator would stay disabled.
+    // HSEBYP can only change while HSE is off; we still run on HSI here.
+    CLEAR_BIT(RCC->CR, RCC_CR_HSEON);
+    while (RCC->CR & RCC_CR_HSERDY) {
+    }
+    CLEAR_BIT(RCC->CR, RCC_CR_HSEBYP);
+
     osc.OscillatorType = RCC_OSCILLATORTYPE_HSE;
 #if BOARD_HSE_SI5351
     osc.HSEState = RCC_HSE_BYPASS; // square wave from the Si5351 on OSC_IN
