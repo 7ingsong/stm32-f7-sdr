@@ -7,3 +7,5 @@ build
 radio_iq_tx.py
 radio_iq.py
 radio_iq_sin.py
+# Test audio for the TX flowgraphs: local only, not redistributed
+*.wav
