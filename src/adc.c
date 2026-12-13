@@ -90,10 +90,13 @@ void adc_dispatch(void) {
 
 static void adc_config(ADC_HandleTypeDef *h, ADC_TypeDef *instance, uint32_t channel, uint32_t trigger) {
     h->Instance = instance;
-    // 108 / 8 = 13.5 MHz (max 36). The sampling at 64 kHz = 216 MHz / 3375 folds the ADC clock's interference onto
-    // lines at multiples of 8 kHz: at 27 MHz they sat at +-8/16/24/32 kHz ~22 dB over the noise floor, at 13.5 MHz
-    // only +-8 kHz is left (~16 dB). (54 MHz would be cleaner still but is out of spec.)
-    h->Init.ClockPrescaler = ADC_CLOCK_SYNC_PCLK_DIV8;
+    // 108 / 6 = 18 MHz (max 36). The sampling at 64 kHz = 216 MHz / 3375 folds the ADC clock's interference onto
+    // lines: the ADC clock is k = 216 MHz / f_adc CPU cycles, and the sample period (3375 cycles) shifts against it
+    // by 3375 mod k, so the pattern repeats every k / gcd(3375, k) samples and the lines sit at multiples of
+    // 64 kHz / that. /8 (k = 16): every 4 kHz, 10-18 dB over the floor; /4 (k = 8): every 8 kHz, 10-14 dB; /6
+    // (k = 12): every 16 kHz, only +-16 kHz left (~13 dB), the rest under 3 dB. Common to all ADCs: mic.c sets
+    // the same.
+    h->Init.ClockPrescaler = ADC_CLOCK_SYNC_PCLK_DIV6;
     h->Init.Resolution = ADC_RESOLUTION_12B;
     h->Init.ScanConvMode = DISABLE;
     h->Init.ContinuousConvMode = DISABLE;
@@ -110,7 +113,7 @@ static void adc_config(ADC_HandleTypeDef *h, ADC_TypeDef *instance, uint32_t cha
     ADC_ChannelConfTypeDef ch = {0};
     ch.Channel = channel;
     ch.Rank = 1;
-    ch.SamplingTime = ADC_SAMPLETIME_144CYCLES; // (144 + 12) / 13.5 MHz = 11.6 us of the 15.6 us period
+    ch.SamplingTime = ADC_SAMPLETIME_144CYCLES; // (144 + 12) / 18 MHz = 8.7 us of the 15.6 us period
     HAL_ADC_ConfigChannel(h, &ch);
 }
 
