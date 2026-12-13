@@ -22,7 +22,7 @@
 #define WATERFALL_RANGE DB_Q4(40)  // dB from black to white in the waterfall
 #define FLOOR_BELOW     DB_Q4(10)  // the bottom edge sits this far below the average bin (noise floor)
 
-static enum { IDLE, HEADER_DRAW, FFT, LEVELS, SPECTRUM, WATERFALL, SCROLL } state = IDLE;
+static enum { IDLE, HEADER_DRAW, WINDOW, FFT, LEVELS, SPECTRUM, WATERFALL, SCROLL } state = IDLE;
 
 /*
  * Four spans. Wide: the ADC I/Q itself, 64 kHz around the LO, FFT_N points (250 Hz bins). Mid: the same ADC
@@ -53,6 +53,8 @@ static int16_t bb_i[FFT_NARROW_N], bb_q[FFT_NARROW_N]; // baseband ring
 static int bb_pos, bb_new;
 static int16_t mid_i[FFT_LONG_N], mid_q[FFT_LONG_N]; // mid spans: ring of the last ADC samples
 static int mid_pos, mid_fill;
+static int win_start, win_k;   // WINDOW: the frame's oldest sample in the ring, next sample to window
+static int32_t win_si, win_sq; // WINDOW: the frame's sums of I and Q
 static uint8_t column_height[W];
 static uint8_t stripe[STRIPE * W / 2]; // RGB111: 2 pixels per byte
 static uint8_t wf_row[W * 3];          // RGB666
@@ -311,6 +313,14 @@ void spectrum_init(void) {
 // Windowed samples go straight to their bit-reversed slots, so the in-place FFT needs no reorder pass
 volatile uint8_t spectrum_debug_pause;
 
+/*
+ * DC_NOTE: every frame has its mean I and Q taken off before the window. The ADC offset and the LO leaking
+ * through the mixer would otherwise stand as a tall peak at the LO (0 Hz) that hides signals right next to it;
+ * taking it off before the window removes it whole instead of leaving the window's skirt around 0 Hz. Exactly:
+ * sample x N - sum, not sample - (sum / N), since a mean rounded to a whole LSB leaves up to 1 LSB of DC, and
+ * the FFT adds that up coherently over the frame: ~25 dB over the noise in an 8192-point bin.
+ */
+
 // Mid spans: FFT_LONG_N samples are 16 ADC blocks. Every block goes into a ring (own buffers: the demodulator keeps
 // feeding the baseband ring while audio plays, whatever the span); a frame takes the last FFT_LONG_N samples every
 // SPECTRUM_CAPTURE_EVERY blocks, so frames overlap and come as often as in the wide span
@@ -325,15 +335,31 @@ static void capture_mid(const uint32_t *adc, int n) {
         return;
     }
     capture_count = 0;
-    for (int k = 0; k < FFT_LONG_N; k++) { // oldest sample at mid_pos
-        int j = (mid_pos + k) & (FFT_LONG_N - 1);
-        int32_t w = fft_window_long[k];
-        re[fft_bitrev[k]] = (mid_i[j] * w) >> 9; // 12-bit x Q15 -> 18 bits: room for x8192 growth
-        im[fft_bitrev[k]] = (mid_q[j] * w) >> 9;
+    win_si = win_sq = 0;
+    for (int k = 0; k < FFT_LONG_N; k++) {
+        win_si += mid_i[k];
+        win_sq += mid_q[k];
     }
-    fft_stage = 0;
-    fft_t = 0;
-    state = FFT;
+    win_start = mid_pos; // oldest sample
+    win_k = 0;
+    state = WINDOW; // windowed in chunks from spectrum_poll(), oldest first: see window_mid_chunk()
+}
+
+/*
+ * Window WIN_CHUNK samples of the mid-span frame into re/im. Spread over several main-loop passes so the audio
+ * isn't held up (the whole frame takes ~0.5 ms). The ring keeps filling meanwhile, but each ADC block (512)
+ * overwrites only samples older than the ones already windowed, since the first chunk takes the oldest 2048.
+ */
+#define WIN_CHUNK 2048
+static void window_mid_chunk(void) {
+    for (int k = win_k; k < win_k + WIN_CHUNK; k++) {
+        int j = (win_start + k) & (FFT_LONG_N - 1);
+        int64_t w = fft_window_long[k];
+        // (sample - mean) x N, exact (see DC_NOTE); 12-bit x Q15 -> 18 bits: room for x8192 growth
+        re[fft_bitrev[k]] = (int32_t)(((mid_i[j] * FFT_LONG_N - win_si) * w) >> (9 + FFT_LONG_LOG2N));
+        im[fft_bitrev[k]] = (int32_t)(((mid_q[j] * FFT_LONG_N - win_sq) * w) >> (9 + FFT_LONG_LOG2N));
+    }
+    win_k += WIN_CHUNK;
 }
 
 void spectrum_capture(const uint32_t *adc, int n) {
@@ -346,13 +372,19 @@ void spectrum_capture(const uint32_t *adc, int n) {
         return;
     }
     capture_count = 0;
+    int32_t sum_i = 0, sum_q = 0;
     for (int i = 0; i < FFT_N; i++) {
-        int32_t w = fft_window[i];
-        int32_t si = (int32_t)(adc[i] & 0xFFFF) - 2048;
-        int32_t sq = (int32_t)(adc[i] >> 16) - 2048;
+        sum_i += (int32_t)(adc[i] & 0xFFFF);
+        sum_q += (int32_t)(adc[i] >> 16);
+    }
+    for (int i = 0; i < FFT_N; i++) {
+        int64_t w = fft_window[i];
+        // (sample - mean) x N, exact (see DC_NOTE)
+        int32_t si = (int32_t)(adc[i] & 0xFFFF) * FFT_N - sum_i;
+        int32_t sq = (int32_t)(adc[i] >> 16) * FFT_N - sum_q;
         int k = fft_bitrev[i] >> (FFT_LONG_LOG2N - FFT_LOG2N); // 8-bit reversal from the 13-bit table
-        re[k] = (si * w) >> 7; // 12-bit x Q15 -> ~20 bits: room for the FFT's x256 growth in int32
-        im[k] = (sq * w) >> 7;
+        re[k] = (int32_t)((si * w) >> (7 + FFT_LOG2N)); // 12-bit x Q15 -> ~20 bits: room for x256 growth
+        im[k] = (int32_t)((sq * w) >> (7 + FFT_LOG2N));
     }
     fft_stage = 0;
     fft_t = 0;
@@ -367,14 +399,19 @@ void spectrum_baseband(int16_t i, int16_t q) {
         return;
     }
     bb_new = 0;
-    // The ring holds the last FFT_NARROW_N samples, oldest at bb_pos. The DC (the ADC offset) is kept, as in the
-    // wide span: it shows as the peak at the LO
+    // The ring holds the last FFT_NARROW_N samples, oldest at bb_pos
+    int32_t si = 0, sq = 0;
+    for (int k = 0; k < FFT_NARROW_N; k++) {
+        si += bb_i[k];
+        sq += bb_q[k];
+    }
     for (int k = 0; k < FFT_NARROW_N; k++) {
         int j = (bb_pos + k) & (FFT_NARROW_N - 1);
         int32_t w = fft_window_narrow[k];
         int r = fft_bitrev[k] >> (FFT_LONG_LOG2N - FFT_NARROW_LOG2N); // 10-bit reversal from the 13-bit table
-        re[r] = (bb_i[j] * w) >> 11; // 16-bit x Q15 -> 20 bits: room for x1024 growth
-        im[r] = (bb_q[j] * w) >> 11;
+        // (sample - mean) x N, exact (see DC_NOTE); 16-bit x Q15 -> 20 bits: room for x1024 growth
+        re[r] = (int32_t)(((int64_t)(bb_i[j] * FFT_NARROW_N - si) * w) >> (11 + FFT_NARROW_LOG2N));
+        im[r] = (int32_t)(((int64_t)(bb_q[j] * FFT_NARROW_N - sq) * w) >> (11 + FFT_NARROW_LOG2N));
     }
     fft_stage = 0;
     fft_t = 0;
@@ -516,6 +553,14 @@ void spectrum_poll(void) {
         stripe_y += STRIPE;
         if (stripe_y >= HEADER) {
             state = IDLE;
+        }
+        break;
+    case WINDOW:
+        window_mid_chunk();
+        if (win_k == FFT_LONG_N) {
+            fft_stage = 0;
+            fft_t = 0;
+            state = FFT;
         }
         break;
     case FFT:
