@@ -17,7 +17,8 @@ receiver and transmitter, a 3.5" TFT with spectrum and waterfall, and an encoder
 - I/Q over USB CDC at 64 kS/s, full duplex (GNU Radio flowgraphs in `client/`)
 - On-board SSB: receiver to the headphones, transmitter from the mic, USB/LSB
 - TFT spectrum and waterfall: +-32, +-16, +-8 or +-3 kHz around the LO, 7.8 Hz bins in the narrower spans
-- Encoder: tune, step, volume, mic gain, sideband; long push toggles RX/TX
+- Encoder: tune, step, volume, mic gain, USB/LSB/AM; long push toggles RX/TX
+- Frequency, step, volume, mic gain, mode and span are saved in flash and restored at power-up
 
 ## Build and flash
 
@@ -37,7 +38,7 @@ Python 3 with `pyserial` (`numpy`/`scipy` for `tx_wav.py`), run from `client/`:
 | Script | |
 |---|---|
 | `ptt.py on\|off\|duplex` | on-board radio mode |
-| `volume.py`, `mic_gain.py`, `sideband.py` | headphone volume, mic gain, USB/LSB |
+| `volume.py`, `mic_gain.py`, `sideband.py` | headphone volume, mic gain, USB/LSB/AM |
 | `spectrum.py span wide\|mid\|8k\|narrow` | TFT spectrum span and smoothing |
 | `tx_wav.py FILE.wav` | transmit a wav file as SSB |
 | `duplex.py` + `radio_iq_rx_ssb.py`, `radio_iq_tx_ssb.py` | I/Q both ways with GNU Radio |

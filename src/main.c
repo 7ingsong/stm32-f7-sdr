@@ -9,6 +9,7 @@
 #include "spectrum.h"
 #include "mic.h"
 #include "i2s.h"
+#include "settings.h"
 
 // The I2S half-buffer is only 2.6 ms: refill it (and run the next RX/TX DSP chunk) between every other step
 static void audio_service(void) {
@@ -30,6 +31,7 @@ int main(void) {
     si5351_init();      // I2C1 on HSI; all outputs off
 #endif
     iq_set_frequency(LO_FREQ_DEFAULT);
+    settings_load(); // the saved frequency, volume, mode... (may erase the settings sector: before the audio starts)
 
     ui_init(); // encoder
 
@@ -55,5 +57,6 @@ int main(void) {
         audio_service();
         spectrum_poll();
         audio_service();
+        settings_poll();
     }
 }
