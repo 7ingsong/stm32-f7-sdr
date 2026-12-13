@@ -7,6 +7,7 @@
 #define A_TAPS 24
 #define B_TAPS 32
 #define C_TAPS 64
+#define E_TAPS 64
 #define D_PHASES 8
 #define D_TAPS 12
 #define R_PHASES 64
@@ -59,6 +60,20 @@ int16_t taps_c_im[64] = {
 };
 #else
 extern int16_t taps_c_im[64];
+#endif
+
+// E (AM RX): 8 kHz lowpass +-3000 Hz on I and Q, Q14
+#ifdef SSB_TAPS_DEFINE
+int16_t taps_e[64] = {
+         0,      0,     -1,      1,      0,     -3,      7,    -10,      9,      0,    -17,     35,
+       -45,     36,      0,    -56,    113,   -138,    104,      0,   -153,    298,   -358,    267,
+         0,   -396,    796,  -1014,    833,      0,  -2025,   9910,   9910,  -2025,      0,    833,
+     -1014,    796,   -396,      0,    267,   -358,    298,   -153,      0,    104,   -138,    113,
+       -56,      0,     36,    -45,     35,    -17,      0,      9,    -10,      7,     -3,      0,
+         1,     -1,      0,      0
+};
+#else
+extern int16_t taps_e[64];
 #endif
 
 // D (TX): x8 interpolator 8 -> 64 kHz, 8 phases x 12 taps, [phase][tap], Q15

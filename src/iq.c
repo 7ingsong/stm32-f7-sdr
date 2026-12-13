@@ -59,10 +59,13 @@ uint8_t iq_get_sideband(void) {
     return sideband;
 }
 
+// AM only switches the receiver: the transmitter stays SSB, on the sideband it had
 void iq_set_sideband(uint8_t s) {
-    sideband = s ? SIDEBAND_LSB : SIDEBAND_USB;
-    ssb_rx_set_lsb(sideband == SIDEBAND_LSB);
-    ssb_tx_set_lsb(sideband == SIDEBAND_LSB);
+    sideband = s > SIDEBAND_AM ? SIDEBAND_AM : s;
+    ssb_rx_set_mode(sideband); // same numbering as SSB_RX_MODE_*
+    if (sideband != SIDEBAND_AM) {
+        ssb_tx_set_lsb(sideband == SIDEBAND_LSB);
+    }
 }
 
 uint8_t iq_get_ptt(void) {
@@ -247,7 +250,8 @@ static void handle_mic_gain(const frame_t* frame) {
     command_send(RESP_ACK, frame->command.seq, &g, sizeof(g));
 }
 
-// Empty payload: report; 1 byte: set the sideband of the on-board receiver and transmitter (0 = USB, 1 = LSB).
+// Empty payload: report; 1 byte: set the sideband of the on-board receiver and transmitter (0 = USB, 1 = LSB),
+// or 2 = AM for the receiver (the transmitter keeps its sideband).
 // ACK carries the sideband in effect.
 static void handle_sideband(const frame_t* frame) {
     if (frame->command.len == 1) {

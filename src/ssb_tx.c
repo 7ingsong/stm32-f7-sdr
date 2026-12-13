@@ -24,6 +24,10 @@ void ssb_tx_set_gain(uint8_t g) {
     gain = g;
 }
 
+uint8_t ssb_tx_get_lsb(void) {
+    return lsb;
+}
+
 uint8_t ssb_tx_get_gain(void) {
     return gain;
 }

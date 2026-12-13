@@ -13,7 +13,7 @@ static const char *const step_name[] = {"10Hz", "100Hz", "1kHz", "10kHz", "100kH
 #define N_STEPS (sizeof(step_hz) / sizeof(step_hz[0]))
 #define STEP_VOLUME N_STEPS       // after the tuning steps: the encoder sets the receiver volume
 #define STEP_MIC    (N_STEPS + 1) // then the mic gain of the on-board transmitter
-#define STEP_SB     (N_STEPS + 2) // then the sideband (USB/LSB) of the on-board receiver and transmitter
+#define STEP_SB     (N_STEPS + 2) // then the mode: USB/LSB of the on-board receiver and transmitter, or AM reception
 #define N_ENTRIES   (N_STEPS + 3)
 
 // Settings ~3 dB apart (each doubling of the volume or the mic gain is +6 dB; both 16 at boot). The volume goes
@@ -49,7 +49,8 @@ const char *ui_get_step_name(void) {
         return step_name[step];
     }
     if (step == STEP_SB) {
-        return iq_get_sideband() == SIDEBAND_LSB ? "SB LSB" : "SB USB"; // string literals: the pointer changes
+        static const char *const sb_name[] = {"Mode USB", "Mode LSB", "Mode AM"}; // the pointer changes with it
+        return sb_name[iq_get_sideband()];
     }
     // In percent of the settings: 0 % = off, 100 % = the top one, each step ~3 dB. From the current value, so it
     // also follows CMD_VOLUME / CMD_MIC_GAIN from the host
@@ -73,6 +74,14 @@ static uint16_t step_level(uint16_t v, int n, int count) {
     if (n < 0 && level[i] < v) i++; // between two settings: the first step down lands on the lower one
     i += n;
     return level[i < 0 ? 0 : (i >= count ? count - 1 : i)];
+}
+
+int ui_get_step(void) {
+    return step;
+}
+
+void ui_set_step(int s) {
+    if (s >= 0 && s < (int)N_ENTRIES) step = s;
 }
 
 void ui_init(void) {
@@ -110,7 +119,8 @@ void ui_poll(void) {
     if (n != 0 && step == STEP_VOLUME) {
         ssb_rx_set_volume(step_level(ssb_rx_get_volume(), n, N_LEVELS));
     } else if (n != 0 && step == STEP_SB) {
-        iq_set_sideband(n > 0 ? SIDEBAND_LSB : SIDEBAND_USB); // clockwise LSB, anticlockwise USB
+        int sb = iq_get_sideband() + (n > 0 ? 1 : -1); // clockwise USB -> LSB -> AM
+        if (sb >= SIDEBAND_USB && sb <= SIDEBAND_AM) iq_set_sideband((uint8_t)sb);
     } else if (n != 0 && step == STEP_MIC) {
         ssb_tx_set_gain((uint8_t)step_level(ssb_tx_get_gain(), n, N_MIC_LEVELS));
     } else if (n != 0) {

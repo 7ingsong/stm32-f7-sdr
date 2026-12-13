@@ -16,8 +16,9 @@ uint32_t iq_get_frequency(void);
 enum { RADIO_RX = 0, RADIO_TX = 1, RADIO_DUPLEX = 2 };
 uint8_t iq_get_ptt(void);
 void iq_set_ptt(uint8_t mode); // larger values are clamped to RADIO_DUPLEX
-// Sideband of the on-board SSB receiver and transmitter together (CMD_SIDEBAND, encoder)
-enum { SIDEBAND_USB = 0, SIDEBAND_LSB = 1 };
+// Sideband of the on-board SSB receiver and transmitter together (CMD_SIDEBAND, encoder); AM: the receiver
+// demodulates AM, the transmitter keeps the last SSB sideband
+enum { SIDEBAND_USB = 0, SIDEBAND_LSB = 1, SIDEBAND_AM = 2 };
 uint8_t iq_get_sideband(void);
 void iq_set_sideband(uint8_t sideband);
 void iq_tx_poll(void);         // modulates the next small chunk of the queued mic block; call often

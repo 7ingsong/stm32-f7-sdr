@@ -122,7 +122,8 @@ static void build_header(void) {
     for (const char *p = shown_step; *p && i < 11; p++) labels[2].text[i++] = *p;
     labels[2].text[i] = 0;
     labels[2].font = &Font_7x10;  labels[2].x = 236; labels[2].y = 11; labels[2].color = C3_CYAN;
-    const char *sb = shown_sideband == SIDEBAND_LSB ? "LSB" : "USB";
+    static const char *const sb_text[] = {"USB", "LSB", "AM"};
+    const char *sb = sb_text[shown_sideband];
     for (i = 0; sb[i]; i++) labels[3].text[i] = sb[i];
     labels[3].text[i] = 0;
     labels[3].font = &Font_7x10;  labels[3].x = 236; labels[3].y = 21; labels[3].color = C3_WHITE;

@@ -280,11 +280,11 @@ class DeviceClient:
         payload = b"" if gain is None else bytes([int(gain)])
         return self.req_command(CMD_MIC_GAIN, cmd_resp=RESP_ACK, payload=payload)[0]
 
-    SIDEBAND_USB, SIDEBAND_LSB = 0, 1
+    SIDEBAND_USB, SIDEBAND_LSB, SIDEBAND_AM = 0, 1, 2
 
     def set_sideband(self, sideband=None):
-        """Sideband of the on-board receiver and transmitter: SIDEBAND_USB or SIDEBAND_LSB, None = just read.
-        Returns the sideband in effect."""
+        """Sideband of the on-board receiver and transmitter: SIDEBAND_USB or SIDEBAND_LSB; SIDEBAND_AM = AM
+        reception (the transmitter keeps its sideband). None = just read. Returns the mode in effect."""
         payload = b"" if sideband is None else bytes([int(sideband)])
         return self.req_command(CMD_SIDEBAND, cmd_resp=RESP_ACK, payload=payload)[0]
 
