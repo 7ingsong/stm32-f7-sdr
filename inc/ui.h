@@ -4,8 +4,9 @@
 
 /*
  * Front panel: the EC11 encoder. Frequency, mode and step are shown in the TFT header (spectrum.c).
- * Turn = tune the LO by the current step, short push = next step (10 Hz .. 1 MHz),
- * long push = toggle RX/TX (from duplex: back to RX; duplex itself is set with CMD_PTT).
+ * Turn = tune the LO by the current step, short push = next step (10 Hz .. 1 MHz, then Vol: turning sets the
+ * receiver volume in ~3 dB steps), long push = toggle RX/TX (from duplex: back to RX; duplex itself is set
+ * with CMD_PTT).
  */
 
 // Set to 1 if turning clockwise tunes down
@@ -19,7 +20,7 @@
 #endif
 
 uint32_t ui_get_frequency(void);  // the LO the user dialled (shown at once, retune follows within ~20 ms)
-const char *ui_get_step_name(void);
+const char *ui_get_step_name(void); // the step, or "Vol 128" while the encoder sets the volume
 
 void ui_init(void);  // after clock_init() and iq_set_frequency()
 void ui_poll(void);  // every main-loop pass

@@ -35,13 +35,13 @@ static uint32_t ring_r;   // samples consumed by the resampler
 static uint32_t phase;    // 0..RATE_IN_DIV-1, fractional input position
 static int playing;
 
-static uint8_t volume = SSB_RX_VOLUME_DEFAULT;
+static uint16_t volume = SSB_RX_VOLUME_DEFAULT;
 
-void ssb_rx_set_volume(uint8_t v) {
-    volume = v;
+void ssb_rx_set_volume(uint16_t v) {
+    volume = v > SSB_RX_VOLUME_MAX ? SSB_RX_VOLUME_MAX : v;
 }
 
-uint8_t ssb_rx_get_volume(void) {
+uint16_t ssb_rx_get_volume(void) {
     return volume;
 }
 
@@ -148,7 +148,7 @@ void on_i2s(uint16_t *buf, int n) {
             playing = 1;
         }
         if (playing) {
-            s = resample_next() * volume;
+            s = resample_next() * volume; // 16-bit x up to 2^12: fits int32, clipped to 24 bits below
             if (s > 0x7FFFFF) s = 0x7FFFFF;
             if (s < -0x800000) s = -0x800000;
         }

@@ -14,7 +14,9 @@
 #endif
 
 // Volume at boot (changeable with CMD_VOLUME): output = 16-bit audio sample * volume in the 24-bit I2S word.
-// 8 puts a full-scale signal at -30 dBFS; each doubling is +6 dB, 0 mutes.
+// 8 puts a full-scale signal at -30 dBFS; each doubling is +6 dB, 0 mutes. Up to SSB_RX_VOLUME_MAX: above
+// 256 only a weak signal gains, a strong one clips at full scale.
+#define SSB_RX_VOLUME_MAX 4096
 #ifndef SSB_RX_VOLUME_DEFAULT
 #define SSB_RX_VOLUME_DEFAULT 16
 #endif
@@ -25,7 +27,7 @@ void ssb_rx_process_adc(const uint32_t *buf, int n, int audio);
 // Demodulate the next small chunk of the queued block; call every main-loop pass
 void ssb_rx_poll(void);
 
-void ssb_rx_set_volume(uint8_t volume);
-uint8_t ssb_rx_get_volume(void);
+void ssb_rx_set_volume(uint16_t volume); // clamped to SSB_RX_VOLUME_MAX
+uint16_t ssb_rx_get_volume(void);
 
 #endif

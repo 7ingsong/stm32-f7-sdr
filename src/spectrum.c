@@ -4,6 +4,7 @@
 #include "fonts.h"
 #include "iq.h"
 #include "ui.h"
+#include "ssb_rx.h"
 
 #define W        ILI9488_WIDTH
 #define HEADER   32                                // text rows above the spectrum: frequency, mode, step
@@ -73,6 +74,7 @@ static label_t labels[3];
 static uint32_t shown_freq = 0xFFFFFFFF;
 static uint8_t shown_mode = 0xFF;
 static const char *shown_step;
+static uint16_t shown_volume;
 
 // "dd.ddd.ddd", leading zero of the MHz part blanked; 11 chars at 100 MHz
 static void format_frequency(uint32_t f, char *s) {
@@ -93,7 +95,8 @@ static void format_frequency(uint32_t f, char *s) {
 }
 
 static int header_changed(void) {
-    return ui_get_frequency() != shown_freq || iq_get_ptt() != shown_mode || ui_get_step_name() != shown_step;
+    return ui_get_frequency() != shown_freq || iq_get_ptt() != shown_mode || ui_get_step_name() != shown_step ||
+           ssb_rx_get_volume() != shown_volume; // the step label shows the volume in the Vol entry
 }
 
 static void build_header(void) {
@@ -102,6 +105,7 @@ static void build_header(void) {
     shown_freq = ui_get_frequency();
     shown_mode = iq_get_ptt();
     shown_step = ui_get_step_name();
+    shown_volume = ssb_rx_get_volume();
 
     format_frequency(shown_freq, labels[0].text);
     labels[0].font = &Font_16x26; labels[0].x = 2;   labels[0].y = 3;  labels[0].color = C3_WHITE;

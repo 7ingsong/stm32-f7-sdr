@@ -269,9 +269,10 @@ class DeviceClient:
         return self.req_command(CMD_PTT, cmd_resp=RESP_ACK, payload=payload)[0]
 
     def set_volume(self, volume=None):
-        """On-board receiver volume 0..255 (0 = mute, each doubling +6 dB), None = just read. Returns the volume."""
-        payload = b"" if volume is None else bytes([int(volume)])
-        return self.req_command(CMD_VOLUME, cmd_resp=RESP_ACK, payload=payload)[0]
+        """On-board receiver volume 0..4096 (0 = mute, 16 at boot, each doubling +6 dB; above 256 a strong
+        signal clips), None = just read. Returns the volume in effect."""
+        payload = b"" if volume is None else int(volume).to_bytes(2, "little")
+        return int.from_bytes(self.req_command(CMD_VOLUME, cmd_resp=RESP_ACK, payload=payload), "little")
 
     def set_mic_gain(self, gain=None):
         """On-board transmitter mic gain 0..255 (0 = silence, each doubling +6 dB), None = just read. Returns the gain."""

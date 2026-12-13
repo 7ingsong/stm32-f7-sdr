@@ -127,9 +127,9 @@ uint32_t iq_get_frequency(void) {
 
 void on_adc(uint32_t *buf, int n){
     spectrum_capture(buf, n);
-    // Audio only in RX/DX from the mic (also silent while the host transmits, TX_START); the narrow TFT
-    // spectrum needs the demodulator's 8 kHz baseband in every mode, so then it decimates without audio
-    int audio = RX_ACTIVE() && tx_from_mic;
+    // Audio in RX/DX, also while the host transmits (TX_START): the board can listen to its own TX. The narrow
+    // TFT spectrum needs the demodulator's 8 kHz baseband in every mode, so in TX it decimates without audio
+    int audio = RX_ACTIVE();
     if (audio || spectrum_get_span() == SPECTRUM_SPAN_NARROW) {
         ssb_rx_process_adc(buf, n, audio);
     }
@@ -207,16 +207,20 @@ static void handle_ptt(const frame_t* frame) {
     command_send(RESP_ACK, frame->command.seq, &ptt, sizeof(ptt));
 }
 
-// Empty payload: report; 1 byte: set the on-board receiver volume (0 = mute, 255 max). ACK carries the volume.
+// Empty payload: report; 1 byte (0..255) or 2 bytes little-endian (0..SSB_RX_VOLUME_MAX): set the on-board
+// receiver volume (0 = mute). ACK carries the volume in effect, 2 bytes little-endian.
 static void handle_volume(const frame_t* frame) {
     if (frame->command.len == 1) {
         ssb_rx_set_volume(frame->payload[0]);
+    } else if (frame->command.len == 2) {
+        ssb_rx_set_volume((uint16_t)(frame->payload[0] | frame->payload[1] << 8));
     } else if (frame->command.len != 0) {
         command_send_error(frame->command.seq, ERR_BAD_LENGTH, frame->command.len & 0xFF);
         return;
     }
-    uint8_t v = ssb_rx_get_volume();
-    command_send(RESP_ACK, frame->command.seq, &v, sizeof(v));
+    uint16_t v = ssb_rx_get_volume();
+    uint8_t reply[] = {(uint8_t)v, (uint8_t)(v >> 8)};
+    command_send(RESP_ACK, frame->command.seq, reply, sizeof(reply));
 }
 
 // Empty payload: report; 1 byte: set the on-board transmitter mic gain (0 = silence, 255 max). ACK carries the gain.
