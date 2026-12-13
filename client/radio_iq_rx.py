@@ -69,7 +69,7 @@ class radio_iq_rx(gr.top_block, Qt.QWidget):
         ##################################################
         self.value = value = 0
         self.samp_rate2 = samp_rate2 = 48e3
-        self.samp_rate = samp_rate = 64000
+        self.samp_rate = samp_rate = 64e3
 
         ##################################################
         # Blocks

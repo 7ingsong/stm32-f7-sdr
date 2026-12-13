@@ -37,7 +37,7 @@ blocks:
   id: variable
   parameters:
     comment: ''
-    value: '64000'
+    value: 64e3
   states:
     bus_sink: false
     bus_source: false
