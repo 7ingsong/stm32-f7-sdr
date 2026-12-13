@@ -105,18 +105,18 @@ class DuplexClient:
         payload = b"" if hz is None else struct.pack("<I", int(hz))
         return struct.unpack("<I", self.request(CMD_SET_FREQ, payload=payload))[0]
 
-    SPANS = {"wide": DeviceClient.SPAN_WIDE, "narrow": DeviceClient.SPAN_NARROW}
+    SPANS = {"wide": DeviceClient.SPAN_WIDE, "mid": DeviceClient.SPAN_MID, "8k": DeviceClient.SPAN_MID8, "narrow": DeviceClient.SPAN_NARROW}
 
     def set_span(self, name=None):
-        """TFT spectrum span: "wide" (+-32 kHz) or "narrow" (+-3 kHz); None just reads. Returns the span name."""
+        """TFT spectrum span: "wide" (+-32 kHz), "mid" (+-16 kHz), "8k" (+-8 kHz) or "narrow" (+-3 kHz); None just reads. Returns the span name."""
         cur = self.request(CMD_SPECTRUM)
         if name is not None:
             cur = self.request(CMD_SPECTRUM, payload=bytes(cur[:3]) + bytes([self.SPANS[name]]))
-        return "narrow" if cur[3] == DeviceClient.SPAN_NARROW else "wide"
+        return next((k for k, v in self.SPANS.items() if v == cur[3]), str(cur[3]))
 
 
 def console_loop(duplex: DuplexClient, stop: threading.Event):
-    print("Commands: f <Hz> (e.g. f 7100000), f (show current), s wide|narrow (TFT spectrum +-32/+-3 kHz), s, q (quit)")
+    print("Commands: f <Hz> (e.g. f 7100000), f (show current), s wide|mid|8k|narrow (TFT spectrum +-32/16/8/3 kHz), s, q (quit)")
     for line in sys.stdin:
         parts = line.split()
         if not parts:

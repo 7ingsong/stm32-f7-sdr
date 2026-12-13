@@ -232,7 +232,8 @@ static void handle_mic_gain(const frame_t* frame) {
 }
 
 // Empty payload: report; 3 bytes [rise_shift, fall_shift, smooth_bins]: set the TFT spectrum smoothing;
-// 4 bytes: the same plus [span] (SPECTRUM_SPAN_WIDE = 0: +-32 kHz, SPECTRUM_SPAN_NARROW = 1: +-3 kHz).
+// 4 bytes: the same plus [span] (SPECTRUM_SPAN_WIDE = 0: +-32 kHz, SPECTRUM_SPAN_NARROW = 1: +-3 kHz,
+// SPECTRUM_SPAN_MID = 2: +-16 kHz, SPECTRUM_SPAN_MID8 = 3: +-8 kHz).
 // ACK carries the 4 values in effect (clamped).
 static void handle_spectrum(const frame_t* frame) {
     if (frame->command.len == 3 || frame->command.len == 4) {

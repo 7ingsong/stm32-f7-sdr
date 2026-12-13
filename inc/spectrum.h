@@ -36,8 +36,10 @@
 // 8 kHz baseband, 7.8 Hz resolution). CMD_SPECTRUM switches at runtime.
 #define SPECTRUM_SPAN_WIDE   0
 #define SPECTRUM_SPAN_NARROW 1
+#define SPECTRUM_SPAN_MID    2
+#define SPECTRUM_SPAN_MID8   3
 #ifndef SPECTRUM_SPAN_DEFAULT
-#define SPECTRUM_SPAN_DEFAULT SPECTRUM_SPAN_NARROW
+#define SPECTRUM_SPAN_DEFAULT SPECTRUM_SPAN_MID
 #endif
 
 typedef struct {
@@ -49,7 +51,7 @@ typedef struct {
 void spectrum_set_smoothing(spectrum_smoothing_t s); // out-of-range values are clamped
 spectrum_smoothing_t spectrum_get_smoothing(void);
 
-void spectrum_set_span(uint8_t span);                    // SPECTRUM_SPAN_WIDE or _NARROW, applied between frames
+void spectrum_set_span(uint8_t span);                    // SPECTRUM_SPAN_WIDE, _MID, _MID8 or _NARROW, between frames
 uint8_t spectrum_get_span(void);
 
 void spectrum_init(void);                                // after ili9488_init(); blocks ~0.2 s clearing the screen

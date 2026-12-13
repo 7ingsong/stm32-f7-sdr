@@ -23,17 +23,25 @@
 static enum { IDLE, HEADER_DRAW, FFT, LEVELS, SPECTRUM, WATERFALL, SCROLL } state = IDLE;
 
 /*
- * Two spans. Wide: the ADC I/Q itself, 64 kHz around the LO, FFT_N points (250 Hz bins). Narrow: the 8 kHz
- * baseband the SSB demodulator makes anyway (spectrum_baseband()), FFT_NARROW_N points (7.8 Hz bins), of which
- * +-NARROW_HZ around the LO are shown (the baseband's decimation filter passes 3 kHz, stops from 5 kHz).
+ * Four spans. Wide: the ADC I/Q itself, 64 kHz around the LO, FFT_N points (250 Hz bins). Mid: the same ADC
+ * I/Q, the last FFT_LONG_N samples (128 ms, 7.8 Hz bins), of which +-MID_HZ around the LO are shown;
+ * Mid8: the same, +-MID8_HZ.
+ * Narrow: the 8 kHz baseband the SSB demodulator makes anyway (spectrum_baseband()), FFT_NARROW_N points
+ * (7.8 Hz bins), of which +-NARROW_HZ are shown (the baseband's decimation filter passes 3 kHz, stops from 5 kHz).
  */
+#define ADC_RATE      64000
+#define MID_HZ        16000
+#define MID_BINS      (2 * MID_HZ * FFT_LONG_N / ADC_RATE)          // 2048: half the FFT
+#define MID8_HZ       8000
+#define MID8_BINS     (2 * MID8_HZ * FFT_LONG_N / ADC_RATE)         // 1024
 #define NARROW_RATE   8000
 #define NARROW_HZ     3000
 #define NARROW_BINS   (2 * NARROW_HZ * FFT_NARROW_N / NARROW_RATE) // 768
 #define NARROW_HOP    (FFT_NARROW_N / 2)                       // a frame every 512 samples (64 ms): 50 % overlap
-#define MAX_BINS      (NARROW_BINS > FFT_N ? NARROW_BINS : FFT_N)
+#define MAX_BINS      MID_BINS
 
-static int32_t re[FFT_NARROW_N], im[FFT_NARROW_N];
+// 64 KB: the whole DTCM (CPU only, zero wait states; not zeroed at start-up, every frame fills it first)
+__attribute__((section(".dtcmram_bss"))) static int32_t re[FFT_LONG_N], im[FFT_LONG_N];
 static uint16_t bin_level[MAX_BINS]; // smoothed q4 level per shown bin, in display order (left to right)
 
 static uint8_t span = SPECTRUM_SPAN_DEFAULT, span_shown = 0xFF; // span_shown: what the screen is set up for
@@ -41,6 +49,8 @@ static int fft_n = FFT_N, fft_log2n = FFT_LOG2N, n_bins = FFT_N;
 
 static int16_t bb_i[FFT_NARROW_N], bb_q[FFT_NARROW_N]; // baseband ring
 static int bb_pos, bb_new;
+static int16_t mid_i[FFT_LONG_N], mid_q[FFT_LONG_N]; // mid spans: ring of the last ADC samples
+static int mid_pos, mid_fill;
 static uint8_t column_height[W];
 static uint8_t stripe[STRIPE * W / 2]; // RGB111: 2 pixels per byte
 static uint8_t wf_row[W * 3];          // RGB666
@@ -48,7 +58,7 @@ static int32_t floor_q4 = DB_Q4(80);
 
 static spectrum_smoothing_t smoothing = {SPECTRUM_RISE_SHIFT, SPECTRUM_FALL_SHIFT, SPECTRUM_SMOOTH_BINS};
 
-static int capture_count, fft_stage, stripe_y;
+static int capture_count, fft_stage, fft_t, stripe_y; // fft_t: next butterfly of the stage
 
 /* ---- Header: frequency, mode and tuning step, redrawn (in stripes, 3-bit colour) only when they change ---- */
 
@@ -162,7 +172,11 @@ static int x_of(int32_t hz) {
 
 static void set_scale(void) {
     if (span == SPECTRUM_SPAN_WIDE) {
-        scale = (span_scale_t){-32000, 32000, 8000, 4000};
+        scale = (span_scale_t){-ADC_RATE / 2, ADC_RATE / 2, 8000, 4000};
+    } else if (span == SPECTRUM_SPAN_MID) {
+        scale = (span_scale_t){-MID_HZ, MID_HZ, 4000, 1000};
+    } else if (span == SPECTRUM_SPAN_MID8) {
+        scale = (span_scale_t){-MID8_HZ, MID8_HZ, 2000, 500};
     } else {
         scale = (span_scale_t){-NARROW_HZ, NARROW_HZ, 1000, 500};
     }
@@ -245,6 +259,10 @@ static void apply_span(void) {
     span_shown = span;
     if (span == SPECTRUM_SPAN_WIDE) {
         fft_n = FFT_N; fft_log2n = FFT_LOG2N; n_bins = FFT_N;
+    } else if (span == SPECTRUM_SPAN_MID || span == SPECTRUM_SPAN_MID8) {
+        fft_n = FFT_LONG_N; fft_log2n = FFT_LONG_LOG2N;
+        n_bins = span == SPECTRUM_SPAN_MID ? MID_BINS : MID8_BINS;
+        mid_fill = 0;
     } else {
         fft_n = FFT_NARROW_N; fft_log2n = FFT_NARROW_LOG2N; n_bins = NARROW_BINS;
         bb_new = 0;
@@ -256,7 +274,7 @@ static void apply_span(void) {
 }
 
 void spectrum_set_span(uint8_t s) {
-    span = s == SPECTRUM_SPAN_WIDE ? SPECTRUM_SPAN_WIDE : SPECTRUM_SPAN_NARROW;
+    if (s <= SPECTRUM_SPAN_MID8) span = s; // an unknown span keeps the current one
 }
 
 uint8_t spectrum_get_span(void) {
@@ -286,7 +304,36 @@ void spectrum_init(void) {
 // Windowed samples go straight to their bit-reversed slots, so the in-place FFT needs no reorder pass
 volatile uint8_t spectrum_debug_pause;
 
+// Mid spans: FFT_LONG_N samples are 16 ADC blocks. Every block goes into a ring (own buffers: the demodulator keeps
+// feeding the baseband ring while audio plays, whatever the span); a frame takes the last FFT_LONG_N samples every
+// SPECTRUM_CAPTURE_EVERY blocks, so frames overlap and come as often as in the wide span
+static void capture_mid(const uint32_t *adc, int n) {
+    for (int i = 0; i < n; i++) {
+        mid_i[mid_pos] = (int16_t)((int32_t)(adc[i] & 0xFFFF) - 2048);
+        mid_q[mid_pos] = (int16_t)((int32_t)(adc[i] >> 16) - 2048);
+        mid_pos = (mid_pos + 1) & (FFT_LONG_N - 1);
+    }
+    if (mid_fill < FFT_LONG_N) mid_fill += n;
+    if (++capture_count < SPECTRUM_CAPTURE_EVERY || mid_fill < FFT_LONG_N || state != IDLE || spectrum_debug_pause) {
+        return;
+    }
+    capture_count = 0;
+    for (int k = 0; k < FFT_LONG_N; k++) { // oldest sample at mid_pos
+        int j = (mid_pos + k) & (FFT_LONG_N - 1);
+        int32_t w = fft_window_long[k];
+        re[fft_bitrev[k]] = (mid_i[j] * w) >> 9; // 12-bit x Q15 -> 18 bits: room for x8192 growth
+        im[fft_bitrev[k]] = (mid_q[j] * w) >> 9;
+    }
+    fft_stage = 0;
+    fft_t = 0;
+    state = FFT;
+}
+
 void spectrum_capture(const uint32_t *adc, int n) {
+    if (span_shown == SPECTRUM_SPAN_MID || span_shown == SPECTRUM_SPAN_MID8) {
+        capture_mid(adc, n);
+        return;
+    }
     if (span_shown != SPECTRUM_SPAN_WIDE || state != IDLE || spectrum_debug_pause || n < FFT_N ||
         ++capture_count < SPECTRUM_CAPTURE_EVERY) {
         return;
@@ -296,11 +343,12 @@ void spectrum_capture(const uint32_t *adc, int n) {
         int32_t w = fft_window[i];
         int32_t si = (int32_t)(adc[i] & 0xFFFF) - 2048;
         int32_t sq = (int32_t)(adc[i] >> 16) - 2048;
-        int k = fft_bitrev[i] >> (FFT_NARROW_LOG2N - FFT_LOG2N); // 8-bit reversal from the 10-bit table
+        int k = fft_bitrev[i] >> (FFT_LONG_LOG2N - FFT_LOG2N); // 8-bit reversal from the 13-bit table
         re[k] = (si * w) >> 7; // 12-bit x Q15 -> ~20 bits: room for the FFT's x256 growth in int32
         im[k] = (sq * w) >> 7;
     }
     fft_stage = 0;
+    fft_t = 0;
     state = FFT;
 }
 
@@ -317,27 +365,31 @@ void spectrum_baseband(int16_t i, int16_t q) {
     for (int k = 0; k < FFT_NARROW_N; k++) {
         int j = (bb_pos + k) & (FFT_NARROW_N - 1);
         int32_t w = fft_window_narrow[k];
-        re[fft_bitrev[k]] = (bb_i[j] * w) >> 11; // 16-bit x Q15 -> 20 bits: room for x1024 growth
-        im[fft_bitrev[k]] = (bb_q[j] * w) >> 11;
+        int r = fft_bitrev[k] >> (FFT_LONG_LOG2N - FFT_NARROW_LOG2N); // 10-bit reversal from the 13-bit table
+        re[r] = (bb_i[j] * w) >> 11; // 16-bit x Q15 -> 20 bits: room for x1024 growth
+        im[r] = (bb_q[j] * w) >> 11;
     }
     fft_stage = 0;
+    fft_t = 0;
     state = FFT;
 }
 
-// One radix-2 decimation-in-time stage (128 butterflies)
-static void fft_run_stage(int s) {
-    int half = 1 << s, step = FFT_NARROW_N / (2 * half); // the twiddle table is for FFT_NARROW_N
-    for (int k = 0; k < fft_n; k += 2 * half) {
-        for (int j = 0; j < half; j++) {
-            int a = k + j, b = a + half;
-            int32_t wr = fft_cos[j * step], wi = -fft_sin[j * step];
-            int32_t tr = (int32_t)(((int64_t)re[b] * wr - (int64_t)im[b] * wi) >> 15);
-            int32_t ti = (int32_t)(((int64_t)re[b] * wi + (int64_t)im[b] * wr) >> 15);
-            re[b] = re[a] - tr;
-            im[b] = im[a] - ti;
-            re[a] += tr;
-            im[a] += ti;
-        }
+// Part of one radix-2 decimation-in-time stage: butterflies from..from+FFT_CHUNK-1 of the stage's fft_n / 2, so
+// one call stays short (~0.15 ms) next to the audio work in the main loop
+#define FFT_CHUNK 1024
+static void fft_run_part(int s, int from) {
+    int half = 1 << s, step = FFT_LONG_N / (2 * half); // the twiddle table is for FFT_LONG_N
+    int to = from + FFT_CHUNK < fft_n / 2 ? from + FFT_CHUNK : fft_n / 2;
+    for (int t = from; t < to; t++) {
+        int j = t & (half - 1);
+        int a = ((t >> s) << (s + 1)) | j, b = a + half; // butterfly t: group t / half, offset j
+        int32_t wr = fft_cos[j * step], wi = -fft_sin[j * step];
+        int32_t tr = (int32_t)(((int64_t)re[b] * wr - (int64_t)im[b] * wi) >> 15);
+        int32_t ti = (int32_t)(((int64_t)re[b] * wi + (int64_t)im[b] * wr) >> 15);
+        re[b] = re[a] - tr;
+        im[b] = im[a] - ti;
+        re[a] += tr;
+        im[a] += ti;
     }
 }
 
@@ -365,7 +417,7 @@ static void compute_levels(void) {
     for (int b = 0; b < n_bins; b++) {
         int k;
         if (span_shown == SPECTRUM_SPAN_WIDE) k = (b + FFT_N / 2) & (FFT_N - 1); // fftshift: negative on the left
-        else k = (b - n_bins / 2) & (FFT_NARROW_N - 1);                           // -NARROW_HZ .. +NARROW_HZ
+        else k = (b - n_bins / 2) & (fft_n - 1);                                  // -MID_HZ/-NARROW_HZ .. +
         uint64_t p = (uint64_t)((int64_t)re[k] * re[k]) + (uint64_t)((int64_t)im[k] * im[k]);
         int32_t level = log2_q4(p);
         int32_t delta = level - (int32_t)bin_level[b];
@@ -377,11 +429,24 @@ static void compute_levels(void) {
 
     tallest = 0;
     for (int x = 0; x < W; x++) {
-        // Screen columns sit between bins (256 -> 320; 768 -> 320 in narrow, every 2nd-3rd bin): interpolate instead of repeating a bin as a step
-        int32_t pos = x * (n_bins - 1) * 256 / (W - 1); // bin position, 8 fractional bits
-        int b = pos >> 8, frac = pos & 255;
-        int32_t lo = smoothed_bin(b), hi = b + 1 < n_bins ? smoothed_bin(b + 1) : lo;
-        int32_t v = lo + (hi - lo) * frac / 256 - floor_q4;
+        int32_t v;
+        if (n_bins > W) {
+            // More bins than columns (768..2048 -> 320): the strongest bin of the column, so a narrow carrier
+            // between two sampled points isn't lost
+            int b0 = x * n_bins / W, b1 = (x + 1) * n_bins / W;
+            v = smoothed_bin(b0);
+            for (int b = b0 + 1; b < b1; b++) {
+                int32_t l = smoothed_bin(b);
+                if (l > v) v = l;
+            }
+            v -= floor_q4;
+        } else {
+            // Columns sit between bins (256 -> 320): interpolate instead of repeating a bin as a step
+            int32_t pos = x * (n_bins - 1) * 256 / (W - 1); // bin position, 8 fractional bits
+            int b = pos >> 8, frac = pos & 255;
+            int32_t lo = smoothed_bin(b), hi = b + 1 < n_bins ? smoothed_bin(b + 1) : lo;
+            v = lo + (hi - lo) * frac / 256 - floor_q4;
+        }
         int32_t h = v * SPEC_ROWS / SPECTRUM_RANGE;
         column_height[x] = h < 0 ? 0 : (h >= SPEC_ROWS ? SPEC_ROWS - 1 : h);
         if (column_height[x] > tallest) tallest = column_height[x];
@@ -447,9 +512,13 @@ void spectrum_poll(void) {
         }
         break;
     case FFT:
-        fft_run_stage(fft_stage);
-        if (++fft_stage == fft_log2n) {
-            state = LEVELS;
+        fft_run_part(fft_stage, fft_t);
+        fft_t += FFT_CHUNK;
+        if (fft_t >= fft_n / 2) {
+            fft_t = 0;
+            if (++fft_stage == fft_log2n) {
+                state = LEVELS;
+            }
         }
         break;
     case LEVELS:
