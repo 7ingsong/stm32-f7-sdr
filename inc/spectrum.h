@@ -6,6 +6,8 @@
  * Spectrum + waterfall of the receiver on the ILI9488: the ADC I/Q (+-32 kHz around the LO) or +-3 kHz.
  * Portrait 320x480: spectrum in the top SPECTRUM_HEIGHT rows (3-bit colour, redrawn in stripes by DMA),
  * waterfall below (18-bit colour, one new row per frame, moved by the panel's hardware vertical scroll).
+ * Landscape 480x320 (cmake -DTFT_LANDSCAPE=ON): the same, 480 px wide; the waterfall rolls instead (a new row
+ * overwrites the oldest, a red line marks the place), since the hardware scroll would move it sideways.
  * Everything runs in small steps from spectrum_poll() so the main loop (and the I2S audio) never stalls.
  */
 

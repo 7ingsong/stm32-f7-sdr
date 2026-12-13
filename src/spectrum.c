@@ -308,11 +308,13 @@ spectrum_smoothing_t spectrum_get_smoothing(void) {
 
 void spectrum_init(void) {
     ili9488_fill_rect(0, 0, ILI9488_WIDTH, ILI9488_HEIGHT, 0, 0, 0);
+#if !ILI9488_LANDSCAPE
     // Vertical scroll: top SPECTRUM_HEIGHT lines fixed, the rest scrolls (VSCRDEF), starting at WF_TOP (VSCRSADD)
     uint8_t def[] = {0, WF_TOP, WF_ROWS >> 8, WF_ROWS & 0xFF, 0, 0};
     ili9488_command(0x33, def, sizeof(def));
     uint8_t start[] = {WF_TOP >> 8, WF_TOP & 0xFF};
     ili9488_command(0x37, start, sizeof(start));
+#endif
     apply_span();
 }
 
@@ -594,6 +596,25 @@ void spectrum_poll(void) {
             state = WATERFALL;
         }
         break;
+#if ILI9488_LANDSCAPE
+    case WATERFALL:
+        // Landscape: the panel's scroll runs along the long side, i.e. sideways, so the waterfall rolls instead:
+        // the new row overwrites the oldest one, top to bottom and round again
+        ili9488_set_format(ILI9488_RGB666);
+        ili9488_set_window(0, wf_line, W - 1, wf_line);
+        ili9488_write_dma(wf_row, sizeof(wf_row));
+        wf_line = wf_line == ILI9488_HEIGHT - 1 ? WF_TOP : wf_line + 1;
+        state = SCROLL;
+        break;
+    case SCROLL:
+        // A marker line on the next (oldest) row: where the newest row ends
+        for (int i = 0; i < W / 2; i++) stripe[i] = (uint8_t)(C3_RED << 3 | C3_RED);
+        ili9488_set_format(ILI9488_RGB111);
+        ili9488_set_window(0, wf_line, W - 1, wf_line);
+        ili9488_write_dma(stripe, W / 2);
+        state = IDLE;
+        break;
+#else
     case WATERFALL:
         // The new row goes just above the current top of the scrolling area, then becomes the top
         wf_line = wf_line == WF_TOP ? ILI9488_HEIGHT - 1 : wf_line - 1;
@@ -608,5 +629,6 @@ void spectrum_poll(void) {
         state = IDLE;
         break;
     }
+#endif
     }
 }

@@ -47,6 +47,13 @@ add_compile_definitions(USE_USB_FS)
 set(BOARD_HSE_HZ 8000000 CACHE STRING "HSE frequency in Hz: a multiple of 2 MHz, 6..26 MHz")
 add_compile_definitions(BOARD_HSE_HZ=${BOARD_HSE_HZ}U HSE_VALUE=${BOARD_HSE_HZ}U)
 
+# TFT orientation: OFF = portrait 320x480, waterfall moved by the panel's hardware scroll; ON = landscape 480x320,
+# a wider spectrum, the waterfall as a rolling line (the hardware scroll only runs along the long side)
+option(TFT_LANDSCAPE "ILI9488 in landscape (480 px wide spectrum, rolling waterfall)" OFF)
+if(TFT_LANDSCAPE)
+    add_compile_definitions(ILI9488_LANDSCAPE=1)
+endif()
+
 # Debug builds: DEBUG -> USE_FULL_ASSERT (see inc/stm32f7xx_hal_conf.h), also for the HAL library
 add_compile_definitions($<$<CONFIG:Debug>:DEBUG>)
 
