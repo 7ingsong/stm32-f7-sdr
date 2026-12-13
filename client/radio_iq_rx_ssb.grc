@@ -187,8 +187,20 @@ blocks:
     coordinate: [560, 380]
     rotation: 0
     state: enabled
+- name: dc_block
+  id: dc_blocker_xx
+  parameters: {affinity: '', alias: '', comment: 'takes off the ADC offset and the LO leak at 0 Hz (~+-30 Hz notch)',
+    length: '1024', long_form: 'True', maxoutbuf: '2048', minoutbuf: '0', type: cc}
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [240, 300]
+    rotation: 0
+    state: enabled
 connections:
-- [network_udp_source_0, '0', blocks_multiply_xx_0, '0']
+- [network_udp_source_0, '0', dc_block, '0']
+- [dc_block, '0', blocks_multiply_xx_0, '0']
 - [analog_sig_source_x_0, '0', blocks_multiply_xx_0, '1']
 - [blocks_multiply_xx_0, '0', lpf_decim, '0']
 - [blocks_multiply_xx_0, '0', view_decim, '0']
