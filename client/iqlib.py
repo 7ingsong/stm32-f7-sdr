@@ -22,6 +22,7 @@ CMD_PTT = 0x42
 CMD_VOLUME = 0x43
 CMD_MIC_GAIN = 0x44
 CMD_SPECTRUM = 0x45
+CMD_SIDEBAND = 0x46
 
 RESP_ACK = 0x80
 RESP_ERR = 0x81
@@ -278,6 +279,14 @@ class DeviceClient:
         """On-board transmitter mic gain 0..255 (0 = silence, each doubling +6 dB), None = just read. Returns the gain."""
         payload = b"" if gain is None else bytes([int(gain)])
         return self.req_command(CMD_MIC_GAIN, cmd_resp=RESP_ACK, payload=payload)[0]
+
+    SIDEBAND_USB, SIDEBAND_LSB = 0, 1
+
+    def set_sideband(self, sideband=None):
+        """Sideband of the on-board receiver and transmitter: SIDEBAND_USB or SIDEBAND_LSB, None = just read.
+        Returns the sideband in effect."""
+        payload = b"" if sideband is None else bytes([int(sideband)])
+        return self.req_command(CMD_SIDEBAND, cmd_resp=RESP_ACK, payload=payload)[0]
 
     SPAN_WIDE, SPAN_NARROW, SPAN_MID, SPAN_MID8 = 0, 1, 2, 3
 

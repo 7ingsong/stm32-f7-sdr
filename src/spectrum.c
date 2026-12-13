@@ -73,12 +73,12 @@ typedef struct {
     uint8_t color;
 } label_t;
 
-static label_t labels[3];
+static label_t labels[4];
 static uint32_t shown_freq = 0xFFFFFFFF;
 static uint8_t shown_mode = 0xFF;
 static const char *shown_step;
 static uint16_t shown_volume;
-static uint8_t shown_mic;
+static uint8_t shown_mic, shown_sideband = 0xFF;
 
 // "dd.ddd.ddd", leading zero of the MHz part blanked; 11 chars at 100 MHz
 static void format_frequency(uint32_t f, char *s) {
@@ -100,7 +100,8 @@ static void format_frequency(uint32_t f, char *s) {
 
 static int header_changed(void) {
     return ui_get_frequency() != shown_freq || iq_get_ptt() != shown_mode || ui_get_step_name() != shown_step ||
-           ssb_rx_get_volume() != shown_volume || ssb_tx_get_gain() != shown_mic; // shown in the Vol / Mic entries
+           ssb_rx_get_volume() != shown_volume || ssb_tx_get_gain() != shown_mic || // shown in the Vol / Mic entries
+           iq_get_sideband() != shown_sideband;
 }
 
 static void build_header(void) {
@@ -111,6 +112,7 @@ static void build_header(void) {
     shown_step = ui_get_step_name();
     shown_volume = ssb_rx_get_volume();
     shown_mic = ssb_tx_get_gain();
+    shown_sideband = iq_get_sideband();
 
     format_frequency(shown_freq, labels[0].text);
     labels[0].font = &Font_16x26; labels[0].x = 2;   labels[0].y = 3;  labels[0].color = C3_WHITE;
@@ -120,6 +122,10 @@ static void build_header(void) {
     for (const char *p = shown_step; *p && i < 11; p++) labels[2].text[i++] = *p;
     labels[2].text[i] = 0;
     labels[2].font = &Font_7x10;  labels[2].x = 236; labels[2].y = 11; labels[2].color = C3_CYAN;
+    const char *sb = shown_sideband == SIDEBAND_LSB ? "LSB" : "USB";
+    for (i = 0; sb[i]; i++) labels[3].text[i] = sb[i];
+    labels[3].text[i] = 0;
+    labels[3].font = &Font_7x10;  labels[3].x = 236; labels[3].y = 21; labels[3].color = C3_WHITE;
 }
 
 static void put_pixel(uint8_t *row, int x, uint8_t color) {
@@ -150,7 +156,7 @@ static void fill_header_stripe(int y0) {
     for (int y = y0; y < y0 + STRIPE; y++, row += W / 2) {
         uint8_t bg = y == HEADER - 1 ? (C3_BLUE << 3 | C3_BLUE) : 0; // thin line under the header
         for (int i = 0; i < W / 2; i++) row[i] = bg;
-        for (int l = 0; l < 3; l++) {
+        for (int l = 0; l < 4; l++) {
             text_row(row, y - labels[l].y, labels[l].font, labels[l].text, labels[l].x, labels[l].color);
         }
     }

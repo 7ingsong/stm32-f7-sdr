@@ -23,6 +23,7 @@
 // n mic samples (12-bit right-aligned, n a multiple of 8) -> n DAC words (I low half, Q high half)
 void ssb_tx_process(const uint16_t *mic, int n, uint32_t *dac);
 
+void ssb_tx_set_lsb(uint8_t lsb); // 0 = USB, 1 = LSB (SSB_TX_LSB at boot); use iq_set_sideband()
 void ssb_tx_set_gain(uint8_t gain);
 uint8_t ssb_tx_get_gain(void);
 

@@ -27,6 +27,7 @@ void ssb_rx_process_adc(const uint32_t *buf, int n, int audio);
 // Demodulate the next small chunk of the queued block; call every main-loop pass
 void ssb_rx_poll(void);
 
+void ssb_rx_set_lsb(uint8_t lsb); // 0 = USB, 1 = LSB (SSB_RX_LSB at boot); use iq_set_sideband()
 void ssb_rx_set_volume(uint16_t volume); // clamped to SSB_RX_VOLUME_MAX
 uint16_t ssb_rx_get_volume(void);
 

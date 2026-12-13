@@ -4,8 +4,9 @@
 
 /*
  * Front panel: the EC11 encoder. Frequency, mode and step are shown in the TFT header (spectrum.c).
- * Turn = tune the LO by the current step, short push = next step (10 Hz .. 1 MHz, then Vol and Mic: turning
- * sets the receiver volume or the transmitter's mic gain in ~3 dB steps, shown in percent of the range), long push = toggle RX/TX (from duplex: back to RX; duplex itself is set
+ * Turn = tune the LO by the current step, short push = next step (10 Hz .. 1 MHz, then Vol, Mic and SB: turning
+ * sets the receiver volume or the transmitter's mic gain in ~3 dB steps, shown in percent of the range, or the
+ * sideband: clockwise LSB, anticlockwise USB), long push = toggle RX/TX (from duplex: back to RX; duplex itself is set
  * with CMD_PTT).
  */
 

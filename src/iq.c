@@ -53,6 +53,18 @@ static uint8_t ptt = RADIO_RX;
 #define RX_ACTIVE() (ptt != RADIO_TX)
 #define TX_ACTIVE() (ptt != RADIO_RX)
 
+static uint8_t sideband = SSB_RX_LSB ? SIDEBAND_LSB : SIDEBAND_USB;
+
+uint8_t iq_get_sideband(void) {
+    return sideband;
+}
+
+void iq_set_sideband(uint8_t s) {
+    sideband = s ? SIDEBAND_LSB : SIDEBAND_USB;
+    ssb_rx_set_lsb(sideband == SIDEBAND_LSB);
+    ssb_tx_set_lsb(sideband == SIDEBAND_LSB);
+}
+
 uint8_t iq_get_ptt(void) {
     return ptt;
 }
@@ -235,6 +247,19 @@ static void handle_mic_gain(const frame_t* frame) {
     command_send(RESP_ACK, frame->command.seq, &g, sizeof(g));
 }
 
+// Empty payload: report; 1 byte: set the sideband of the on-board receiver and transmitter (0 = USB, 1 = LSB).
+// ACK carries the sideband in effect.
+static void handle_sideband(const frame_t* frame) {
+    if (frame->command.len == 1) {
+        iq_set_sideband(frame->payload[0]);
+    } else if (frame->command.len != 0) {
+        command_send_error(frame->command.seq, ERR_BAD_LENGTH, frame->command.len & 0xFF);
+        return;
+    }
+    uint8_t s = iq_get_sideband();
+    command_send(RESP_ACK, frame->command.seq, &s, sizeof(s));
+}
+
 // Empty payload: report; 3 bytes [rise_shift, fall_shift, smooth_bins]: set the TFT spectrum smoothing;
 // 4 bytes: the same plus [span] (SPECTRUM_SPAN_WIDE = 0: +-32 kHz, SPECTRUM_SPAN_NARROW = 1: +-3 kHz,
 // SPECTRUM_SPAN_MID = 2: +-16 kHz, SPECTRUM_SPAN_MID8 = 3: +-8 kHz).
@@ -272,6 +297,9 @@ void command_handler(const frame_t* frame) {
             break;
         case CMD_SPECTRUM:
             handle_spectrum(frame);
+            break;
+        case CMD_SIDEBAND:
+            handle_sideband(frame);
             break;
         case CMD_IQ_STREAM_TX:
             fifo_write(&fifo_dac, frame->payload, frame->command.len);
